@@ -1,0 +1,1 @@
+{ "name": "mods", "owner": { "name": "local" }, "plugins": [ { "name": "mods", "source": "./", "description": "Mods menu beside the prompt." } ] }
