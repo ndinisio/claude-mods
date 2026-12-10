@@ -108,17 +108,28 @@ async function cloudPeers($: EngineInterface): Promise<Peer[]> {
   let r: any
   try { r = await $.tool.call({ tool: 'ListAgents' }) } catch { return [] }
   if (!r || r.deny !== undefined) return []
-  const res = r.result as { listing?: string; sections?: { kind: string; rows: { name?: string; id?: string; type?: string }[] }[] } | undefined
+  const res = r.result as { listing?: string; sections?: { kind: string; rows: { name?: string; ref?: string; id?: string; type?: string; status?: string }[] }[] } | undefined
   const me = /This session is (.+?)(?: \[\w+\])? —/.exec(res?.listing ?? '')
   if (me) myName = me[1]!.trim()
+  // Every chat the app can message: Claude Desktop and terminal chats on this Mac, Remote Control
+  // chats on your other devices, and cloud chats. A send goes to its name, or "name [ref]" if shared.
+  const rows = (res?.sections ?? []).flatMap(s => s.rows.map(row => ({ ...row, section: s.kind })))
+  const named = (n: string) => rows.filter(x => x.name === n).length
   const out: Peer[] = []
-  for (const s of res?.sections ?? []) for (const row of s.rows) {
-    const addr = row.id ?? row.name
-    if (addr && /cloud/i.test(`${s.kind} ${row.type ?? ''}`)) out.push({ key: `cloud:${addr}`, cli: addr, title: row.name ?? addr, where: 'cloud', at: 0, kind: 'cloud' })
+  for (const row of rows) {
+    const name = row.name ?? row.id
+    if (!name || /agent|teammate/i.test(row.section) && !/session/i.test(row.section)) continue
+    const addr = row.id ?? (named(name) > 1 && row.ref ? `${name} [${row.ref}]` : name)
+    const t = `${row.type ?? ''} ${row.section}`
+    const kind: Peer['kind'] = /cloud/i.test(t) ? 'cloud' : /remote/i.test(t) ? 'remote' : 'desktop'
+    const where = kind === 'cloud' ? 'cloud' : kind === 'remote' ? 'Remote Control' : 'this Mac'
+    out.push({ key: `${kind === 'desktop' ? 'agent' : kind}:${addr}`, cli: addr, title: name, where: row.status === 'offline' ? `${where} · offline` : where, at: 0, kind })
   }
   if (!res?.sections) for (const line of (res?.listing ?? '').split('\n')) {
-    const m = /^\s+(.+?) \[(\w+)\]\s+·.*\bcloud\b/.exec(line)
-    if (m) out.push({ key: `cloud:${m[1]}`, cli: m[1]!, title: m[1]!, where: 'cloud', at: 0, kind: 'cloud' })
+    const m = /^\s+(.+?) \[(\w+)\]\s+·\s+([^·]+?)\s+·/.exec(line)
+    if (!m) continue
+    const kind: Peer['kind'] = /cloud/i.test(m[3]!) ? 'cloud' : /remote/i.test(m[3]!) ? 'remote' : 'desktop'
+    out.push({ key: `${kind === 'desktop' ? 'agent' : kind}:${m[1]}`, cli: m[1]!, title: m[1]!, where: kind === 'cloud' ? 'cloud' : kind === 'remote' ? 'Remote Control' : 'this Mac', at: 0, kind })
   }
   return out
 }
@@ -231,7 +242,7 @@ async function relay($: EngineInterface, kind: 'reply' | 'prompt', text: string,
     ].filter((s, i) => s !== '' || i === 3).join('\n')
     for (const t of targets) {
       const cli = await resolveCli($, t)
-      const isCloud = t.key.startsWith('cloud:')
+      const isCloud = /^(cloud|remote|agent):/.test(t.key) // addressed by name through the app
       // A chat that can answer gets this chat's address in the header, so ChatLink
       // running there (local or cloud) adopts the link and relays its replies back.
       if (isCloud && !myName) await cloudPeers($)
@@ -242,7 +253,8 @@ async function relay($: EngineInterface, kind: 'reply' | 'prompt', text: string,
         ? `\n${FALLBACK}\nIf ChatLink isn't running in your session, send your final reply with SendMessage to “${myName}”, starting it with this line:\n` +
           `⟦ChatLink · from “${t.title.replace(/[”⟧]/g, '')}” · link ${l.id} · hop ${hop + 1}⟧`
         : '')
-      const res = await $.session.send({ to: isCloud && !cli.startsWith('session_') ? cli : { sessionId: cli }, text })
+      let res = await $.session.send({ to: isCloud && !cli.startsWith('session_') ? cli : { sessionId: cli }, text })
+      if (!res.isDelivered && !isCloud) res = await $.session.send({ to: t.title, text }) // by name, as the app lists it
       if (!res.isDelivered) $.ui.toast(`ChatLink couldn't reach “${t.title}”: ${res.reason}`)
     }
     await $.store.set(ck, sent + 1)
@@ -254,7 +266,8 @@ async function openDialog($: EngineInterface, page: View['page']) {
   await update($, view, () => ({ ...FRESH, page }))
   const who = await whoAmI($)
   const d = await desktopPeers($)
-  const t = [...await terminalPeers($, new Set(d.map(p => p.cli))), ...await cloudPeers($)]
+  const titles = new Set(d.map(p => p.title))
+  const t = [...await terminalPeers($, new Set(d.map(p => p.cli))), ...(await cloudPeers($)).filter(p => !(p.kind === 'desktop' && titles.has(p.title)))]
   const all = [...d, ...t].filter(p => p.cli !== who.cli && p.key !== who.key).sort((a, b) => b.at - a.at)
   await update($, peers, () => all)
   await refresh($)

@@ -17,7 +17,7 @@ export type Peer = {
   title: string
   where: string
   at: number
-  kind: 'desktop' | 'terminal' | 'cloud'
+  kind: 'desktop' | 'terminal' | 'cloud' | 'remote'
 }
 export type Link = {
   id: string
