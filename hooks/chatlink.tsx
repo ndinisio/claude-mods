@@ -49,9 +49,13 @@ const warned = new Set<string>()
 
 async function appRoot($: EngineInterface): Promise<string | undefined> {
   const info = await $.session.info()
-  const p: string = info.transcriptPath ?? ''
+  const p: string = (info.transcriptPath ?? '').replace(/\\/g, '/') // Windows paths use backslashes
   const i = p.indexOf('/.claude/')
-  return i > 0 ? `${p.slice(0, i)}/Library/Application Support/Claude/claude-code-sessions` : undefined
+  if (i <= 0) return undefined
+  const home = p.slice(0, i)
+  const app = (info as any).platform === 'windows' ? 'AppData/Roaming/Claude'
+    : (info as any).platform === 'linux' ? '.config/Claude' : 'Library/Application Support/Claude'
+  return `${home}/${app}/claude-code-sessions`
 }
 
 async function list($: EngineInterface, dir: string) {

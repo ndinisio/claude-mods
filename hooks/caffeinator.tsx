@@ -50,10 +50,13 @@ let script = ''
 // A cloud chat runs on a remote machine: there is no Mac here to keep awake.
 let cloud: boolean | undefined
 export async function isCloud($: any): Promise<boolean> {
-  if (cloud === undefined) cloud = Boolean((await $.session.info()).isWorkspaceRemote)
+  if (cloud === undefined) {
+    const i = await $.session.info() // caffeinate and pmset exist only on a Mac
+    cloud = Boolean(i.isWorkspaceRemote || i.isHosted || (i.platform && i.platform !== 'macos'))
+  }
   return cloud
 }
-const CLOUD = 'Not in cloud chats · it runs on your Mac'
+const CLOUD = 'Mac only · not in cloud chats or on Windows'
 let sid = 'unknown'
 
 async function run($: Engine, ...args: string[]): Promise<Status | undefined> {

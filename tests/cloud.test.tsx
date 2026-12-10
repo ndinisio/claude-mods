@@ -25,7 +25,7 @@ test('/mods works in a cloud chat: Caffeinator steps aside, Chat link lists clou
     props: { title: 'Mods', isFocused: true, bodyColumns: 120, placement: 'full', anchoredEdges: [], scroll: { offset: 0, bodyRows: 40 }, view: {} } as any,
   })
   const has = async (text: RegExp) => !!(await ui.find({ type: 'Text', text }))
-  expect(await has(/Not in cloud chats/)).toBe(true)
+  expect(await has(/Mac only/)).toBe(true)
   await ui.press({ key: 'general-caffeinator-open' })
   expect(await has(/Not available in cloud chats/)).toBe(true)
   expect(ran.length).toBe(0)
