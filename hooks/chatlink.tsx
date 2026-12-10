@@ -285,15 +285,22 @@ export const register: Register = on => {
     return { text: 'ChatLink links opened.' }
   })
 
-  // Inbound relays: drop those of a paused or removed link, note the hop.
+  // Inbound relays always reach the model. Only a link you paused in this chat holds them back;
+  // a link this chat doesn't know yet (sender on an older ChatLink, no reply-to) still delivers.
   on('session.receive', async ($, e, next) => {
     const m = TAG.exec(e.text)
     if (!m || e.agentId) return next(e)
-    if (m[4]) await adopt($, m[2]!, m[1]!, m[4]!) // first relay from a chat with no link here yet
-    const l = (await loadLinks($)).find(x => x.id === m[2])
-    if (!l || l.paused) return { consumed: 'chatlink: link paused or removed' }
-    inbound = { link: m[2]!, hop: Number(m[3]) }
-    const cut = e.text.indexOf(FALLBACK) // ChatLink runs here and relays the reply itself
+    let l: Link | undefined
+    try {
+      if (m[4]) await adopt($, m[2]!, m[1]!, m[4]!) // first relay from a chat with no link here yet
+      l = (await loadLinks($)).find(x => x.id === m[2])
+    } catch (err) { void failed($, err) }
+    if (l?.paused) {
+      $.ui.toast(`ChatLink held a message from “${m[1]}”: the link is paused here`)
+      return { consumed: 'chatlink: link paused here' }
+    }
+    if (l) inbound = { link: m[2]!, hop: Number(m[3]) }
+    const cut = l ? e.text.indexOf(FALLBACK) : -1 // ChatLink relays the reply itself only on a known link
     return next(cut < 0 ? e : { ...e, text: e.text.slice(0, cut).trimEnd() })
   })
 
