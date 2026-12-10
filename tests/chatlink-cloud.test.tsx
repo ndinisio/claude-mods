@@ -1,5 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
+declare const setTimeout: (fn: (v?: unknown) => void, ms: number) => unknown
+
 test('a cloud chat adopts a link from its first relay and sends its reply back', async ($, on) => {
   const store = new Map<string, unknown>()
   const sent: any[] = []
@@ -26,7 +28,8 @@ test('a cloud chat adopts a link from its first relay and sends its reply back',
 
   // First relay from a Mac chat this cloud chat has never linked with: it carries a reply address.
   const relay = '⟦ChatLink · from “Claude Mods” · link L1 · hop 1 · reply to “Claude Mods on Mac”⟧\nTheir final reply:\nhello'
-  await $.session.receive({ text: relay } as any)
+  const got = await $.session.receive({ text: `${relay}\n[chatlink:fallback]\nIf ChatLink isn't running in your session, send your final reply with SendMessage…` } as any) as any
+  expect(String(got?.text ?? '')).not.toContain('chatlink:fallback')
   const saved = store.get('chatlink-links') as any[]
   expect(saved?.[0]?.id).toBe('L1')
 

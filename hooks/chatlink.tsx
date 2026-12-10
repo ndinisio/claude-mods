@@ -17,6 +17,7 @@ const linkSvg =
   `<path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>`
 const TAG = /⟦ChatLink · from “([^”]*)” · link (\w+) · hop (\d+)(?: · reply to “([^”]*)”)?⟧/
 const QUIET = '[chatlink:quiet]'
+const FALLBACK = '[chatlink:fallback]'
 const PAGE = 8
 
 const FRESH: View = {
@@ -182,6 +183,23 @@ async function adopt($: EngineInterface, id: string, title: string, address: str
   }])
 }
 
+// A relay runs in the background: say when it fails instead of failing silently.
+async function failed($: EngineInterface, err: unknown) {
+  const why = String((err as any)?.message ?? err).slice(0, 300)
+  await $.store.set('chatlink-last-error', { at: Date.now(), why }).catch(() => {})
+  $.ui.toast(`ChatLink couldn't relay: ${why}`)
+}
+
+// A message you typed in a linked chat: its relay counts start over, and links that paused
+// only because they reached their relay limit resume. The limit stops runaway loops, not you.
+async function refill($: EngineInterface) {
+  const who = await whoAmI($)
+  const mine = (await loadLinks($)).filter(l => isMine(l, who))
+  for (const l of mine) await $.store.set(`count:${l.id}:${who.cli}`, 0)
+  if (mine.some(l => l.paused && /^Reached \d+ relays$/.test(l.pausedWhy ?? '')))
+    await saveLinks($, ls => ls.map(x => (isMine(x, who) && x.paused && /^Reached \d+ relays$/.test(x.pausedWhy ?? '') ? { ...x, paused: false, pausedWhy: undefined } : x)))
+}
+
 async function relay($: EngineInterface, kind: 'reply' | 'prompt', text: string, hop: number) {
   const who = await whoAmI($)
   const all = (await loadLinks($)).filter(l => isMine(l, who) && !l.paused)
@@ -209,7 +227,7 @@ async function relay($: EngineInterface, kind: 'reply' | 'prompt', text: string,
       text.length > 20000 ? `${text.slice(0, 20000)}\n[…cut]` : text,
       '',
       l.note ? `How to work together: ${l.note}` : '',
-      `(Relayed automatically by ChatLink.${both ? ' Your final reply may be relayed back.' : ''} If you have nothing useful to add, begin your reply with ${QUIET} and it will not be relayed.)`,
+      `(Relayed automatically by ChatLink.${both ? ' If ChatLink runs in your session, your final reply goes back automatically, so don\'t also send it with SendMessage.' : ''} If you have nothing useful to add, begin your reply with ${QUIET} and it will not be relayed.)`,
     ].filter((s, i) => s !== '' || i === 3).join('\n')
     for (const t of targets) {
       const cli = await resolveCli($, t)
@@ -218,7 +236,12 @@ async function relay($: EngineInterface, kind: 'reply' | 'prompt', text: string,
       // running there (local or cloud) adopts the link and relays its replies back.
       if (isCloud && !myName) await cloudPeers($)
       const back = canSend(l, t.key, from) && myName ? ` · reply to “${myName.replace(/[”⟧]/g, '')}”` : ''
-      const text = back ? body.replace(/⟧/, `${back}⟧`) : body
+      // A cloud chat without the mods can't relay back itself: ask its Claude to. A chat that runs
+      // ChatLink strips this part on arrival (session.receive), so its reply isn't sent twice.
+      const text = (back ? body.replace(/⟧/, `${back}⟧`) : body) + (isCloud && back
+        ? `\n${FALLBACK}\nIf ChatLink isn't running in your session, send your final reply with SendMessage to “${myName}”, starting it with this line:\n` +
+          `⟦ChatLink · from “${t.title.replace(/[”⟧]/g, '')}” · link ${l.id} · hop ${hop + 1}⟧`
+        : '')
       const res = await $.session.send({ to: isCloud && !cli.startsWith('session_') ? cli : { sessionId: cli }, text })
       if (!res.isDelivered) $.ui.toast(`ChatLink couldn't reach “${t.title}”: ${res.reason}`)
     }
@@ -257,7 +280,8 @@ export const register: Register = on => {
     const l = (await loadLinks($)).find(x => x.id === m[2])
     if (!l || l.paused) return { consumed: 'chatlink: link paused or removed' }
     inbound = { link: m[2]!, hop: Number(m[3]) }
-    return next(e)
+    const cut = e.text.indexOf(FALLBACK) // ChatLink runs here and relays the reply itself
+    return next(cut < 0 ? e : { ...e, text: e.text.slice(0, cut).trimEnd() })
   })
 
 
@@ -511,7 +535,7 @@ export async function turnComplete($: any, e: any, next: any) {
     inbound = null
     const text = (e.answer ?? '').trim()
     if (text === '' || text.startsWith(QUIET)) return r
-    void relay($, 'reply', text, hop)
+    void relay($, 'reply', text, hop).catch(err => failed($, err))
     return r
 }
 
@@ -526,7 +550,8 @@ export async function promptSubmit($: any, e: any, next: any) {
     } else {
       inbound = null
       warned.clear()
-      void relay($, 'prompt', e.text, 1)
+      await refill($) // you're here: the relay budget starts over and cap-paused links resume
+      void relay($, 'prompt', e.text, 1).catch(err => failed($, err))
     }
     return r
 }
