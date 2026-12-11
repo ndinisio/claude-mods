@@ -26,10 +26,10 @@ test('/mods opens a Settings Window with a page per mod', async ($, on) => {
   const ui = await mount(120)
   const has = async (text: RegExp) => !!(await ui.find({ type: 'Text', text }))
   // General: a summary, then a row per mod with its status and switch.
-  for (const re of [/^General$/, /^Caffeinator$/, /^Model router$/, /0 of 4 mods on/, /Off · uses the model you pick/, /Off · no limit set/])
+  for (const re of [/^General$/, /^Caffeinator$/, /^Model router$/, /1 of 6 mods on/, /Off · uses the model you pick/, /Off · no limit set/])
     expect(await has(re)).toBe(true)
   await ui.press({ key: 'router-o-s-b' })
-  expect(await has(/1 of 4 mods on/)).toBe(true)
+  expect(await has(/2 of 6 mods on/)).toBe(true)
   // A General row opens its page.
   await ui.press({ key: 'general-router-open' })
   for (const re of [/^Max quality$/, /^Max efficiency$/, /^Balanced · Sonnet/, /Step up after failures/, /No turns yet/])

@@ -74,6 +74,8 @@ declare module 'claude-code' {
       'router-last': Route | null
       'router-menu': boolean
       'mods-page': string
+      'refine-settings': Shaped<{ isOn: boolean; model: 'haiku' | 'sonnet'; uses: number; lastTokens: number }>
+      'efficient-on': Shaped<boolean>
       'usage-targets': Shaped<Targets>
       'usage-windows': Shaped<Window[]>
       'usage-warned': Shaped<string[]>

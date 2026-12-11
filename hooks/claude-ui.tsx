@@ -102,6 +102,8 @@ const P: Record<string, string> = {
   clock: '<circle cx="8" cy="8" r="6.25"/><path d="M8 4.5V8l2.5 1.5"/>',
   link: '<path d="M6.75 9.25a2.5 2.5 0 003.54 0l2-2a2.5 2.5 0 00-3.54-3.54l-.5.5M9.25 6.75a2.5 2.5 0 00-3.54 0l-2 2a2.5 2.5 0 003.54 3.54l.5-.5"/>',
   sliders: '<path d="M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6"/><circle cx="10" cy="4.5" r="1.5"/><circle cx="6" cy="11.5" r="1.5"/>',
+  sparkle: '<path d="M8 2v3M8 11v3M2 8h3M11 8h3M4.75 4.75l1.5 1.5M9.75 9.75l1.5 1.5M11.25 4.75l-1.5 1.5M6.25 9.75l-1.5 1.5"/>',
+  gauge: '<path d="M2.5 11.5a5.5 5.5 0 1111 0"/><path d="M8 11.5l3-4"/>',
 }
 export type IconName = keyof typeof P
 export const iconSvg = (name: IconName, size = 16, tone: Raw = 'icon') => svgDoc(size, size,
