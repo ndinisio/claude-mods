@@ -4,7 +4,7 @@ import { NavRow, SettingGroup, SettingsWindow } from './claude-ui.tsx'
 import type { NavItem } from './claude-ui.tsx'
 
 import { overview as caffeinatorOverview, page as caffeinatorPage, register as caffeinator, sessionStart as caffeinatorSessionStart, turnStart as caffeinatorTurnStart, turnComplete as caffeinatorTurnComplete } from './caffeinator.tsx'
-import { overview as routerOverview, page as routerPage, register as router, sessionStart as routerSessionStart, turnStart as routerTurnStart, turnComplete as routerTurnComplete } from './router.tsx'
+import { overview as routerOverview, page as routerPage, register as router, sessionStart as routerSessionStart, turnStart as routerTurnStart, turnComplete as routerTurnComplete, promptSubmit as routerPromptSubmit } from './router.tsx'
 import { overview as usageOverview, page as usagePage, register as usage, sessionStart as usageSessionStart, promptSubmit as usagePromptSubmit } from './usage.tsx'
 import { overview as refineOverview, page as refinePage, register as refine, sessionStart as refineSessionStart } from './refine.tsx'
 import { overview as efficientOverview, page as efficientPage, register as efficient, sessionStart as efficientSessionStart, promptSubmit as efficientPromptSubmit } from './efficient.tsx'
@@ -75,7 +75,7 @@ export const register: Register = (on, ctx) => {
   })
   on('turn.start', async ($, e, next) => ((x: any) => caffeinatorTurnStart($, x, (x: any) => routerTurnStart($, x, next)))(e))
   on('turn.complete', async ($, e, next) => ((x: any) => caffeinatorTurnComplete($, x, (x: any) => routerTurnComplete($, x, (x: any) => chatlinkTurnComplete($, x, next))))(e))
-  on('prompt.submit', async ($, e, next) => ((x: any) => usagePromptSubmit($, x, (x: any) => chatlinkPromptSubmit($, x, (x: any) => efficientPromptSubmit($, x, next))))(e))
+  on('prompt.submit', async ($, e, next) => ((x: any) => routerPromptSubmit($, x, (x: any) => usagePromptSubmit($, x, (x: any) => chatlinkPromptSubmit($, x, (x: any) => efficientPromptSubmit($, x, next)))))(e))
 
   on('command.run', { command: 'mods' }, async ($, e) => {
     // `/mods <page>` opens straight to a page: general, caffeinator, router, usage, chatlink.

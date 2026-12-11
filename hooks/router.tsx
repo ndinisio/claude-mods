@@ -106,6 +106,16 @@ The task, as the user wrote it: ${turn.task.slice(0, 1500)}`
   } catch { return null }
 }
 
+// The API answered with another model than the one asked for: stop routing and hand the switch to the user.
+async function switchFailed($: EngineInterface, r: Route, got: string) {
+  await update($, settings, x => ({ ...x, isOn: false }))
+  await $.store.set('router-settings', await read($, settings))
+  await update($, current, () => null)
+  turn.pending = null; turn.task = ''
+  $.ui.toast(`Router couldn't switch to ${cap(r.model)}: the API answered with ${got}. Routing is off. Run /model ${r.model} to switch yourself.`)
+  $.ui.status(`Router off · /model ${r.model}`)
+}
+
 // After each tool call: note the phase; two calls in a row in a new one start a re-judgement.
 async function notePhase($: EngineInterface, e: any) {
   const s = await read($, settings)
@@ -197,7 +207,10 @@ export const register: Register = on => {
   on('turn.step', async function* ($, e, next) {
     if (!e.agentId) await takeJudgement($, e.index === 0 ? 8000 : 0) // the first request waits for the task's judgement
     const r = e.agentId ? null : await read($, current)
-    return yield* next(r ? { ...e, model: r.model, effort: r.effort } : e)
+    const res = yield* next(r ? { ...e, model: r.model, effort: r.effort } : e)
+    const got = String((res as any)?.usage?.model ?? '')
+    if (r && got && !got.toLowerCase().includes(r.model)) await switchFailed($, r, got)
+    return res
   })
 
   // Escalate on failure: two failed tool calls in a turn climb one rung.
@@ -349,11 +362,38 @@ export async function turnStart($: any, e: any, next: any) {
     if (!e.agentId) {
       const s = await read($, settings)
       await update($, failures, () => 0)
-      await update($, current, () => (s.isOn ? routeFor(s, e.text) : null))
+      const plan = planned && planned.text === String(e.text ?? '') ? planned : null
+      planned = null
+      await update($, current, () => (s.isOn ? plan?.route ?? routeFor(s, e.text) : null))
       Object.assign(turn, { task: s.isOn ? String(e.text ?? '') : '', phase: null, streak: [], recent: [], steps: 0, judges: 0, pending: null })
-      if (s.isOn && s.judge !== false && turn.task.trim()) { turn.judges = 1; turn.pending = judge($, s, null, null) }
+      if (s.isOn && plan) { turn.judges = 1; turn.pending = plan.pending }
+      else if (s.isOn && s.judge !== false && turn.task.trim()) { turn.judges = 1; turn.pending = judge($, s, null, null) }
     }
     return next(e)
+}
+
+// Before a message is sent: choose its route now, and tell Claude which model it will run on,
+// because its built-in instructions only know the model picked in the picker.
+let planned: { text: string; route: Route; pending: Promise<Route | null> | null } | null = null
+
+export async function promptSubmit($: any, e: any, next: any) {
+  planned = null
+  if (e.origin || e.command || e.isMeta) return next(e)
+  const s = await read($, settings)
+  const text = String(e.text ?? '')
+  if (!s.isOn || !text.trim()) return next(e)
+  let route = routeFor(s, text)
+  let pending: Promise<Route | null> | null = null
+  if (s.judge !== false) {
+    turn.task = text; turn.recent = []
+    const p = judge($, s, null, null)
+    const r = await Promise.race([p, $.clock.sleep(8000).then(() => undefined)]).catch(() => null)
+    if (r) route = r
+    else if (r === undefined) pending = p
+  }
+  planned = { text, route, pending }
+  const note = `Model router: this reply runs on ${cap(route.model)} at ${route.effort} effort, whatever your built-in instructions say about your model. The router may move later steps to another model as the work changes, so don't claim a model name or effort from memory; the status line shows what is current.`
+  return next({ ...e, context: [...(e.context ?? []), note] })
 }
 
 // Run by the hub's single `turn.complete` hook (one module per plugin).
