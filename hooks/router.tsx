@@ -3,6 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 import { InfoRow, Segmented, SettingGroup, SettingRow, Slider, Switch } from './claude-ui.tsx'
 
 import type { Override, Route, RouterSettings } from '../types'
+import { isUserPrompt } from './origin.tsx'
 
 const P = 'model-router'
 const PANE = 'model-router'
@@ -378,7 +379,7 @@ let planned: { text: string; route: Route; pending: Promise<Route | null> | null
 
 export async function promptSubmit($: any, e: any, next: any) {
   planned = null
-  if (e.origin || e.command || e.isMeta) return next(e)
+  if (!isUserPrompt(e)) return next(e)
   const s = await read($, settings)
   const text = String(e.text ?? '')
   if (!s.isOn || !text.trim()) return next(e)

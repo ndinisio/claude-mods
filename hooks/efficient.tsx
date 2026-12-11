@@ -1,6 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 import { SettingGroup, SettingRow, Switch } from './claude-ui.tsx'
+import { isUserPrompt } from './origin.tsx'
 
 // /efficient: Claude does as much work as it can per unit of usage. Model and effort stay the
 // same: it saves by working leaner (searching before reading, batching, short replies), never
@@ -22,7 +23,7 @@ const OFF = 'Efficient mode is now off: work as you normally would.'
 let told: 'full' | 'off' | null = null // what this session's model has been told so far
 
 export async function promptSubmit($: any, e: any, next: any) {
-  if (e.origin) return next(e)
+  if (!isUserPrompt(e)) return next(e)
   const on = await read($, state)
   let note: string | null = null
   if (on) { note = told === 'full' ? REMINDER : RULES; told = 'full' }

@@ -3,6 +3,7 @@ import type { Hook, Register } from 'claude-code'
 import { InfoRow, SettingGroup, SettingRow, Slider, Switch } from './claude-ui.tsx'
 
 import type { Pressure, UsageStatus as Status, Targets, Window } from '../types'
+import { isUserPrompt } from './origin.tsx'
 
 const P = 'usage-target'
 const PANE = 'usage-target'
@@ -231,7 +232,7 @@ export async function sessionStart($: any, e: any, next: any) {
 
 // Run by the hub's single `prompt.submit` hook (one module per plugin).
 export async function promptSubmit($: any, e: any, next: any) {
-    if (e.origin) return next(e)
+    if (!isUserPrompt(e)) return next(e)
     const text = budgetText(await read($, targets), await read($, windows))
     return next(text ? { ...e, context: [...(e.context ?? []), text] } : e)
 }

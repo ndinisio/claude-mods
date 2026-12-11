@@ -66,7 +66,7 @@ test('/efficient sends the rules once, then a short reminder, then an off note',
   expect(ctx[0]?.some(c => /Efficient mode/.test(c)) ?? false).toBe(false)
   const r = await $.command.run({ command: 'efficient', args: '' } as any) as any
   expect(String(r.text)).toContain('Efficient mode on')
-  await $.prompt.submit({ text: 'b' } as any)
+  await $.prompt.submit({ text: 'b', origin: { kind: 'human' } } as any)
   await $.prompt.submit({ text: 'c' } as any)
   expect(ctx[1]!.some(c => c.startsWith('Efficient mode is on') && /Never skip/.test(c))).toBe(true)
   expect(ctx[2]!.some(c => c.startsWith('Efficient mode is still on'))).toBe(true)

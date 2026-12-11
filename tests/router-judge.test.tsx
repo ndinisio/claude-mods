@@ -75,7 +75,7 @@ test('Model router tells Claude the model it routed to, and stops with a /model 
   on('turn.step', async function* (_: unknown, e: any) { return { turnId: e.turnId, index: e.index, text: '', answer: '', toolUses: [], stopReason: 'end_turn', usage: { model: 'claude-opus-5-5', input_tokens: 1, output_tokens: 1 } } as any })
   store.set('router-settings', { isOn: true, level: 3, override: 'auto', escalate: true, judge: true })
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
-  await $.prompt.submit({ text: 'rename the variable foo to bar in utils.ts' } as any)
+  await $.prompt.submit({ text: 'rename the variable foo to bar in utils.ts', origin: { kind: 'human' } } as any)
   expect(ctx.some(c => /Model router: this reply runs on Sonnet at medium effort/.test(c))).toBe(true)
   await $.turn.start({ turnId: 't2', text: 'rename the variable foo to bar in utils.ts' } as any)
   const s = $.turn.step({ turnId: 't2', index: 0, model: 'opus', effort: 'high', messageCount: 1 } as any); for await (const _ of s) {}
