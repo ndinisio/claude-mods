@@ -6,7 +6,7 @@ import type { Override, Route, RouterSettings } from '../types'
 
 const P = 'model-router'
 const PANE = 'model-router'
-const DEFAULTS: RouterSettings = { isOn: false, level: 3, override: 'auto', escalate: true }
+const DEFAULTS: RouterSettings = { isOn: false, level: 3, override: 'auto', escalate: true, judge: true }
 
 const settings = atom({ plugin: 'mods', key: 'router-prefs' } as const, DEFAULTS)
 const current = atom({ plugin: 'mods', key: 'router-current' } as const, null as Route | null)
@@ -53,6 +53,89 @@ const SMALL = /\b(typo|rename|what is|what's|quick(ly)?|small|one[- ]liner?|simp
 const RETRY = /\b(still (fail\w*|broken|not working|wrong)|didn'?t work|doesn'?t work|not fixed|try again|same error|that's wrong|wrong again)\b/i
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
+
+// ─── Judging: Haiku picks the cheapest model and effort that still does the work well, for the
+// task when a message arrives and again whenever the work moves into a new phase. ───
+const LABELS = LADDER.map(([m, f]) => `${m}-${f}`)
+const GUIDE = `haiku-low: trivial lookups, formatting, one-line answers. sonnet-low: simple, fully specified edits or commands. sonnet-medium: routine coding, single-file changes, running tests and reading results. sonnet-high: multi-step debugging, non-trivial changes across files. opus-high: hard reasoning, architecture, subtle or security-sensitive bugs. opus-xhigh: the hardest: novel design, deep investigations, work that already failed.`
+const BIAS = ['', 'Quality comes first: when unsure, pick the stronger option.', 'Lean to quality: when unsure, pick the stronger option.',
+  'Balance quality and usage.', 'Lean to saving usage, but never pick an option that would get the work wrong.',
+  'Save as much usage as possible, but never pick an option that would get the work wrong.']
+type Phase = 'explore' | 'edit' | 'verify' | 'run' | 'plan'
+const PHASE_NAMES: Record<Phase, string> = { explore: 'reading and searching', edit: 'editing code', verify: 'testing and checking', run: 'running commands', plan: 'planning' }
+const MIN_STEPS = 4    // calls between judgements, so short bursts don't cause switching
+const MAX_JUDGES = 6   // judgements per turn, the first included
+
+const turn = { task: '', phase: null as Phase | null, streak: [] as Phase[], recent: [] as string[], steps: 0, judges: 0, pending: null as Promise<Route | null> | null }
+
+function phaseOf(e: any): Phase {
+  const t = String(e.tool ?? '')
+  const cmd = String(e.command ?? '')
+  if (/^(Edit|Write|MultiEdit|NotebookEdit)$/.test(t)) return 'edit'
+  if (/update_plan|TodoWrite|mark_chapter|ExitPlanMode|EnterPlanMode/.test(t)) return 'plan'
+  if (/^(Read|Grep|Glob|LS|WebFetch|WebSearch|ToolSearch)$/.test(t) || /^Agent$/.test(t)) return 'explore'
+  if (t === 'Bash') {
+    if (/\b(test|pytest|jest|vitest|tsc|lint|validate|build|check|cargo (test|check)|go (test|vet))\b/.test(cmd)) return 'verify'
+    if (/^\s*(cat|head|tail|sed -n|grep|rg|ls|find|git (log|status|diff|show)|wc)\b/.test(cmd)) return 'explore'
+    return 'run'
+  }
+  return 'run'
+}
+
+function brief(e: any): string {
+  const t = String(e.tool ?? '')
+  const arg = e.file_path ?? e.path ?? e.pattern ?? e.command ?? e.query ?? e.url ?? ''
+  return `${t}${arg ? ` ${String(arg).slice(0, 80)}` : ''}`
+}
+
+async function judge($: EngineInterface, s: RouterSettings, cur: Route | null, phase: Phase | null): Promise<Route | null> {
+  const where = phase ? `The work just moved into a new phase: ${PHASE_NAMES[phase]}. Recent steps: ${turn.recent.slice(-6).join('; ')}.` : 'The work is about to start.'
+  const text = `Pick the cheapest Claude model and effort that will still do the next stretch of this work as well as the strongest would. ${GUIDE}
+${BIAS[s.level]}
+${cur ? `Now on ${cur.model}-${cur.effort}. Changing model makes the new one re-read the whole conversation at full price, so keep the current model unless this phase clearly needs another; changing only effort is cheap.` : ''}
+${where}
+The task, as the user wrote it: ${turn.task.slice(0, 1500)}`
+  try {
+    const pick = await $.model.classify(text, LABELS, { model: 'haiku' })
+    const at = pick ? LABELS.indexOf(pick) : -1
+    if (at < 0) return null
+    const [model, effort] = LADDER[at]!
+    const size = sizeOf(turn.task)
+    if (s.override !== 'auto') return { model: s.override, effort, size, isEscalated: false, isManual: true, phase: phase ?? undefined, isJudged: true }
+    return { model, effort, size, isEscalated: false, isManual: false, phase: phase ?? undefined, isJudged: true }
+  } catch { return null }
+}
+
+// After each tool call: note the phase; two calls in a row in a new one start a re-judgement.
+async function notePhase($: EngineInterface, e: any) {
+  const s = await read($, settings)
+  if (!s.isOn || !s.judge || !turn.task) return
+  const ph = phaseOf(e)
+  turn.recent.push(brief(e)); if (turn.recent.length > 12) turn.recent.shift()
+  turn.steps++
+  turn.streak = turn.streak[turn.streak.length - 1] === ph ? [...turn.streak, ph] : [ph]
+  const moved = ph !== turn.phase && (ph === 'plan' || turn.streak.length >= 2)
+  if (!moved) return
+  if (ph === 'plan') return // a plan update marks a boundary: judge on the next real phase
+  turn.phase = ph
+  if (turn.pending || turn.steps < MIN_STEPS || turn.judges >= MAX_JUDGES) return
+  turn.steps = 0; turn.judges++
+  turn.pending = judge($, s, await read($, current), ph)
+}
+
+// Before each model request: take a finished judgement, saying so when the model changes.
+async function takeJudgement($: EngineInterface, waitMs: number) {
+  if (!turn.pending) return
+  const p = turn.pending
+  const r = await Promise.race([p, $.clock.sleep(waitMs).then(() => undefined)]).catch(() => null)
+  if (r === undefined) return // still thinking: keep the current route for this request
+  turn.pending = null
+  if (!r) return
+  const cur = await read($, current)
+  if (cur && cur.model === r.model && cur.effort === r.effort) return
+  await update($, current, () => r)
+  if (cur) $.ui.toast(`Router: ${label(r)}${r.phase ? ` for ${PHASE_NAMES[r.phase as Phase]}` : ''}`)
+}
 const label = (r: Pick<Route, 'model' | 'effort'>) => `${cap(r.model)} · ${r.effort}`
 
 function sizeOf(text: string): Size {
@@ -112,6 +195,7 @@ export const register: Register = on => {
 
   // Apply it to every model request of that turn.
   on('turn.step', async function* ($, e, next) {
+    if (!e.agentId) await takeJudgement($, e.index === 0 ? 8000 : 0) // the first request waits for the task's judgement
     const r = e.agentId ? null : await read($, current)
     return yield* next(r ? { ...e, model: r.model, effort: r.effort } : e)
   })
@@ -119,6 +203,7 @@ export const register: Register = on => {
   // Escalate on failure: two failed tool calls in a turn climb one rung.
   on('tool.call', async ($, e, next) => {
     const result = await next(e)
+    if (!e.agentId) await notePhase($, e).catch(() => {})
     if (e.agentId || !('isError' in result) || !result.isError) return result
     const s = await read($, settings)
     const r = await read($, current)
@@ -223,7 +308,7 @@ export async function page($: any, els: any) {
     ]),
     SettingGroup(els, 'router-g2', 'Routing', [
       SettingRow(els, 'router-lvl', 'Efficiency',
-        pinned ? `Pinned to ${cap(s.override)} · choose Auto to use the slider` : 'Moves between stronger and cheaper models for each message',
+        pinned ? `Pinned to ${cap(s.override)} · choose Auto to use the slider` : s.judge !== false ? 'How the judge leans when a task could go either way' : 'Moves between stronger and cheaper models for each message',
         Slider(els, 'router-level', 5, s.level - 1, null, i => save($, x => ({ ...x, level: i + 1, override: 'auto', isOn: true })),
           { labels: SLIDER_LABELS, value: levelText(s.level), disabled: off || pinned }),
         { stacked: true, disabled: off || pinned }),
@@ -233,6 +318,9 @@ export async function page($: any, els: any) {
           { value: 'sonnet', label: 'Sonnet' }, { value: 'opus', label: 'Opus' },
         ], s.override, v => save($, x => ({ ...x, override: v as Override })), off),
         { stacked: true, disabled: off }),
+      SettingRow(els, 'router-judge', 'Judge each task and phase', 'Haiku picks the model and effort when you send a message, and again as the work moves from reading to editing to testing (a small Haiku call each time). Off: picks by message length',
+        Switch(els, 'router-j', s.judge !== false, 'Judge each task and phase', () => save($, x => ({ ...x, judge: x.judge === false })), off),
+        { disabled: off }),
       SettingRow(els, 'router-esc', 'Step up after failures', 'Retries a failed turn on a stronger model',
         Switch(els, 'router-e', s.escalate, 'Step up after failures', () => save($, x => ({ ...x, escalate: !x.escalate })), off),
         { disabled: off }),
@@ -262,6 +350,8 @@ export async function turnStart($: any, e: any, next: any) {
       const s = await read($, settings)
       await update($, failures, () => 0)
       await update($, current, () => (s.isOn ? routeFor(s, e.text) : null))
+      Object.assign(turn, { task: s.isOn ? String(e.text ?? '') : '', phase: null, streak: [], recent: [], steps: 0, judges: 0, pending: null })
+      if (s.isOn && s.judge !== false && turn.task.trim()) { turn.judges = 1; turn.pending = judge($, s, null, null) }
     }
     return next(e)
 }
