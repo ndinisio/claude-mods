@@ -48,7 +48,7 @@ export type View = {
 
 // router
 export type Override = 'auto' | 'haiku' | 'sonnet' | 'opus'
-export type RouterSettings = { isOn: boolean; level: number; override: Override; escalate: boolean; judge?: boolean }
+export type RouterSettings = { isOn: boolean; level: number; override: Override; escalate: boolean; judge?: boolean; floor?: number; ceil?: number }
 export type Route = { model: string; effort: 'low' | 'medium' | 'high' | 'xhigh'; size: 'small' | 'medium' | 'large'; isEscalated: boolean; isManual: boolean; phase?: string; isJudged?: boolean }
 
 // usage

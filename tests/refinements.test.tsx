@@ -81,7 +81,7 @@ test('/usage-target sets targets from args, shows — before a reading, and tell
   await run($, 'router', '3')
   const ui = await $.ui.mount({ plugin: 'mods', surface: 'desktop', component: 'Pane', requestId: 'mods',
     props: { title: 'Mods', isFocused: true, bodyColumns: 120, placement: 'full', anchoredEdges: [], scroll: { offset: 0, bodyRows: 40 }, view: {} } as any })
-  expect(await ui.find({ type: 'Text', text: /On · Efficient \(usage target\)/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /On · Haiku · low to Opus · xhigh \(usage target\)/ })).toBeTruthy()
   await ui.unmount()
 })
 

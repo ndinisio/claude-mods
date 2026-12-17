@@ -81,3 +81,53 @@ test('Model router tells Claude the model it routed to, and stops with a /model 
   const s = $.turn.step({ turnId: 't2', index: 0, model: 'opus', effort: 'high', messageCount: 1 } as any); for await (const _ of s) {}
   expect((store.get('router-settings') as any).isOn).toBe(false)
 })
+
+test('Model router only offers and uses models inside the window, and skips the judge when it is one option', async ($, on) => {
+  const store = new Map<string, unknown>()
+  const sent: any[] = []
+  on('command.register', () => ({ value: { command: 'link' } }))
+  on('session.info', () => ({ value: { transcriptPath: '/home/user/.claude/projects/x/t.jsonl', cwd: '/repo' } }))
+  on('clock.every', () => ({ value: undefined }))
+  on('clock.now', () => ({ value: 0 }))
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: '/x' } }))
+  on('process.run', () => ({ value: { stdout: '', stderr: '', exitCode: 0, isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('session.cwd', () => ({ value: '/repo' }))
+  on('session.id', () => ({ value: 'c1' }))
+  on('store.get', (_: unknown, e: any) => ({ value: store.get(e.key) }))
+  on('store.set', (_: unknown, e: any) => (store.set(e.key, e.value), { value: undefined }))
+  on('store.keys', () => ({ value: [...store.keys()] }))
+  on('fs.list', () => ({ value: [] }))
+  on('tool.call', { tool: 'ListAgents' }, () => ({ result: { listing: 'This session is Repo online [ab12cd] — …', sections: [] } }))
+  on('session.send', (_: unknown, e: any) => (sent.push(e), { isDelivered: true }))
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.toast', (_: unknown, e: any) => (toasts.push(String(e.text ?? e)), { value: undefined }))
+  on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
+  for (const ev of ['session.receive', 'prompt.submit']) on(ev as any, (_: unknown, e: any) => e)
+  on('turn.complete', () => ({ text: '' }))
+  const offered: string[][] = []; const used: string[] = []; const toasts: string[] = []
+  on('model.classify', (_: unknown, e: any) => (offered.push([...(e.labels ?? [])]), { value: (e.labels ?? [])[0] }) as any)
+  on('clock.sleep', () => ({ value: undefined }))
+  on('turn.start', (_: unknown, e: any) => e)
+  on('turn.step', async function* (_: unknown, e: any) { used.push(`${e.model}-${e.effort}`); return { turnId: e.turnId, index: e.index, text: '', answer: '', toolUses: [], stopReason: 'end_turn', usage: null } as any })
+  store.set('router-settings', { isOn: true, level: 3, override: 'auto', escalate: true, judge: true, floor: 2, ceil: 4 })
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  const run = async (id: string, text: string) => {
+    await $.prompt.submit({ text, origin: { kind: 'human' } } as any)
+    await $.turn.start({ turnId: id, text } as any)
+    const st = $.turn.step({ turnId: id, index: 0, model: 'opus', effort: 'high', messageCount: 1 } as any); for await (const _ of st) {}
+  }
+  await run('w1', 'implement the whole migration across every service')
+  expect(offered[0]).toEqual(['sonnet-medium', 'sonnet-high', 'opus-high'])
+  expect(used[0]).toBe('sonnet-medium')
+  // A window of one option: no judge call at all, and that option is used.
+  store.set('router-settings', { isOn: true, level: 3, override: 'auto', escalate: true, judge: true, floor: 3, ceil: 3 })
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await run('w2', 'what is a typo')
+  expect(offered.length).toBe(1)
+  expect(used[1]).toBe('sonnet-high')
+  // With the judge off, the message-size rule is clamped into the window too.
+  store.set('router-settings', { isOn: true, level: 5, override: 'auto', escalate: true, judge: false, floor: 2, ceil: 3 })
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await run('w3', 'typo')
+  expect(used[2]).toBe('sonnet-medium')
+})

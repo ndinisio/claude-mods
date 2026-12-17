@@ -37,9 +37,17 @@ test('/mods opens a Settings Window with a page per mod', async ($, on) => {
   // Slider stops move the level and its readout.
   await ui.press({ key: 'router-level-4-b' })
   expect(await has(/^Max efficiency · Haiku/)).toBe(true)
-  // Pinning a model disables the slider.
-  await ui.press({ key: 'router-m-sonnet-b' })
-  expect(await has(/Pinned to Sonnet · choose Auto/)).toBe(true)
+  // The window starts open; pressing a stop moves the nearer end, and a one-option window disables Leaning.
+  expect(await has(/^Haiku · low to Opus · xhigh$/)).toBe(true)
+  await ui.press({ key: 'router-window-2-b' })
+  expect(await has(/^Sonnet · medium to Opus · xhigh$/)).toBe(true)
+  await ui.press({ key: 'router-window-4-b' })
+  expect(await has(/^Sonnet · medium to Opus · high$/)).toBe(true)
+  await ui.press({ key: 'router-window-3-b' })
+  expect(await has(/^Sonnet · medium to Sonnet · high$/)).toBe(true)
+  await ui.press({ key: 'router-window-3-b' })
+  expect(await has(/^Always Sonnet · high$/)).toBe(true)
+  expect(await has(/nothing to lean between/)).toBe(true)
   expect(await ui.find({ key: 'router-level-0-b' })).toBeFalsy()
   // Usage targets move with the slider.
   await ui.press({ key: 'nav-usage-b' })

@@ -69,6 +69,26 @@ export function sliderSvg(steps: number, at: number, w = 280, disabled = false) 
     { tr: { fill: 'fillControl' }, fi: { fill: disabled ? 'trackOff' : 'accent' }, dOn: { fill: 'knob' }, dOff: { fill: 'muted' }, h: { fill: 'knob', stroke: 'knobEdge' } })
 }
 
+// Two-ended slider: the window between `lo` and `hi` is filled in accent, with a handle at each end.
+export function rangeSliderSvg(steps: number, lo: number, hi: number, w = 280, disabled = false) {
+  const pad = 9, x = (i: number) => pad + ((w - 2 * pad) * i) / Math.max(1, steps - 1)
+  const dots = Array.from({ length: steps }, (_, i) => `<circle class="${i >= lo && i <= hi && !disabled ? 'dOn' : 'dOff'}" cx="${x(i)}" cy="10" r="1.5"/>`).join('')
+  return svgDoc(w, 20,
+    `<rect class="tr" x="${pad}" y="8" width="${w - 2 * pad}" height="4" rx="2"/>` +
+    `<rect class="fi" x="${x(lo)}" y="8" width="${x(hi) - x(lo)}" height="4" rx="2"/>${dots}` +
+    `<circle class="h" cx="${x(lo)}" cy="10" r="8" stroke-width="1"/><circle class="h" cx="${x(hi)}" cy="10" r="8" stroke-width="1"/>`,
+    { tr: { fill: 'fillControl' }, fi: { fill: disabled ? 'trackOff' : 'accent' }, dOn: { fill: 'knob' }, dOff: { fill: 'muted' }, h: { fill: 'knob', stroke: 'knobEdge' } })
+}
+
+// Pressing a stop moves the nearer end of the window to it (on a tie, the end on that side of the middle).
+// Pressing an end that is already set narrows the window to that one stop.
+export function nudgeRange(lo: number, hi: number, i: number): [number, number] {
+  if (lo < hi && (i === lo || i === hi)) return [i, i]
+  if (i < lo) return [i, hi]
+  if (i > hi) return [lo, i]
+  return i - lo < hi - i || (i - lo === hi - i && i < (lo + hi) / 2) ? [i, hi] : [lo, i]
+}
+
 // Usage meter: 6px track, a fill to `frac` (0–1) in `tone`, and an optional target tick at `mark`.
 export function meterSvg(frac: number, tone: Raw = 'accent', mark?: number, w = 280) {
   const f = Math.max(0, Math.min(1, frac)), m = mark == null ? '' : `<rect class="mk" x="${Math.round(Math.max(0, Math.min(1, mark)) * (w - 2))}" y="0" width="2" height="10" rx="1"/>`
@@ -225,6 +245,66 @@ export function Slider(els: any, key: string, steps: number, at: number, ends: [
             {Array.from({ length: steps }, (_, i) => (
               <Box key={`${key}-${i}`} width={share(i)}>
                 <Button plain key={`${key}-${i}-b`} label={opts.labels?.[i] ?? `Step ${i + 1}`} onPress={() => pick(i)}><Text color="transparent">{' '}</Text></Button>
+              </Box>
+            ))}
+          </Box>
+        )}
+      </Box>
+      {labelRow}
+    </Box>
+  )
+}
+
+// A slider with two ends that picks a window of stops. Labels may be [line one, line two].
+export function RangeSlider(els: any, key: string, steps: number, lo: number, hi: number, onPick: (lo: number, hi: number) => unknown,
+  opts: { w?: number; labels?: (string | [string, string])[]; value?: string; disabled?: boolean } = {}) {
+  const { Box, Button, Text } = els
+  const w = opts.w ?? 360, off = !!opts.disabled
+  const pick = (i: number) => { if (!off) { const [a, b] = nudgeRange(lo, hi, i); if (a !== lo || b !== hi) return onPick(a, b) } }
+  const share = (i: number) => `${Math.floor(((i === 0 || i === steps - 1 ? 1 : 2) * 100) / (2 * Math.max(1, steps - 1)))}%`
+  const inside = (i: number) => i >= lo && i <= hi
+  const value = opts.value ? <Text size="footnote" color={off ? 'text-disabled' : 'text-secondary'} tabular>{opts.value}</Text> : null
+  const lines = (l: string | [string, string]) => (Array.isArray(l) ? l : [l])
+  const labelRow = opts.labels ? (
+    <Box flexDirection="row" width="100%">
+      {opts.labels.map((l, i) => (
+        <Box key={`${key}-l${i}`} width={share(i)} alignItems={i === 0 ? 'flex-start' : i === steps - 1 ? 'flex-end' : 'center'}>
+          <Box flexDirection="column" alignItems={i === 0 ? 'flex-start' : i === steps - 1 ? 'flex-end' : 'center'}>
+            {lines(l).map((t, k) => (
+              <Button plain key={`${key}-${i}-l${k}`} label={lines(l).join(' ')} onPress={() => pick(i)}>
+                <Text size="caption" weight={inside(i) && k === 0 ? 'medium' : 'regular'}
+                  color={off ? 'text-disabled' : inside(i) ? (k === 0 ? 'text-primary' : 'text-secondary') : 'text-muted'}>{t}</Text>
+              </Button>
+            ))}
+          </Box>
+        </Box>
+      ))}
+    </Box>
+  ) : null
+  if (!els.Svg) // terminal: ● at each end, ━ inside the window, ─ outside
+    return (
+      <Box key={key} flexDirection="column" gap="xs">
+        {value}
+        <Box flexDirection="row" alignItems="center" gap="sm">
+          {Array.from({ length: steps }, (_, i) => (
+            <Button plain key={`${key}-${i}-b`} label={lines(opts.labels?.[i] ?? `Step ${i + 1}`).join(' ')} onPress={() => pick(i)}>
+              <Text color={off ? 'text-disabled' : i === lo || i === hi ? 'text-accent' : inside(i) ? 'text-secondary' : 'text-muted'}>{i === lo || i === hi ? '●' : inside(i) ? '━━' : '──'}</Text>
+            </Button>
+          ))}
+        </Box>
+        {labelRow}
+      </Box>
+    )
+  return (
+    <Box key={key} flexDirection="column" gap="xs" alignSelf="flex-start">
+      {value}
+      <Box position="relative">
+        {svg(els, rangeSliderSvg(steps, lo, hi, w, off), `Window from stop ${lo + 1} to stop ${hi + 1} of ${steps}`, w, 20)}
+        {off ? null : (
+          <Box position="absolute" top={0} left={0} width="100%" height="100%" flexDirection="row">
+            {Array.from({ length: steps }, (_, i) => (
+              <Box key={`${key}-${i}`} width={share(i)}>
+                <Button plain key={`${key}-${i}-b`} label={lines(opts.labels?.[i] ?? `Step ${i + 1}`).join(' ')} onPress={() => pick(i)}><Text color="transparent">{' '}</Text></Button>
               </Box>
             ))}
           </Box>

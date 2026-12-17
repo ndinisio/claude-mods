@@ -1,11 +1,11 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
-import { InfoRow, Segmented, SettingGroup, SettingRow, Slider, Switch } from './claude-ui.tsx'
+import { InfoRow, RangeSlider, SettingGroup, SettingRow, Slider, Switch } from './claude-ui.tsx'
 
-import type { Override, Pressure, Route, RouterSettings } from '../types'
+import type { Pressure, Route, RouterSettings } from '../types'
 import { isUserPrompt } from './origin.tsx'
 
-const DEFAULTS: RouterSettings = { isOn: false, level: 3, override: 'auto', escalate: true, judge: true }
+const DEFAULTS: RouterSettings = { isOn: false, level: 3, override: 'auto', escalate: true, judge: true, floor: 0, ceil: 5 }
 
 const settings = atom({ plugin: 'mods', key: 'router-prefs' } as const, DEFAULTS)
 const current = atom({ plugin: 'mods', key: 'router-current' } as const, null as Route | null)
@@ -28,6 +28,16 @@ const LADDER: [string, Effort][] = [
   ['opus', 'high'],
   ['opus', 'xhigh'],
 ]
+// The window: the router only ever picks rungs from `floor` to `ceil` of the ladder (inclusive).
+const LEGACY: Record<string, [number, number]> = { haiku: [0, 0], sonnet: [1, 3], opus: [4, 5] }
+const clampRung = (n: number) => Math.max(0, Math.min(LADDER.length - 1, Math.round(Number.isFinite(n) ? n : 0)))
+function windowOf(s: Pick<RouterSettings, 'override' | 'floor' | 'ceil'>): [number, number] {
+  const old = s.override && s.override !== 'auto' ? LEGACY[s.override] : undefined // a model pinned before windows existed
+  const lo = clampRung(old ? old[0] : s.floor ?? 0), hi = clampRung(old ? old[1] : s.ceil ?? LADDER.length - 1)
+  return lo <= hi ? [lo, hi] : [hi, lo]
+}
+const WINDOW_LABELS: [string, string][] = LADDER.map(([m, f]) => [m.charAt(0).toUpperCase() + m.slice(1), f])
+const windowText = (lo: number, hi: number) => lo === hi ? `Always ${WINDOW_LABELS[lo]!.join(' · ')}` : `${WINDOW_LABELS[lo]!.join(' · ')} to ${WINDOW_LABELS[hi]!.join(' · ')}`
 // Efficiency 1 (Low) … 5 (High): rung for [small, medium, large] tasks.
 const TABLE: Record<number, [number, number, number]> = {
   1: [4, 5, 5],
@@ -87,13 +97,13 @@ ${cur ? `Now on ${cur.model}-${cur.effort}. Changing model makes the new one re-
 ${where}
 The task, as the user wrote it: ${turn.task.slice(0, 1500)}`
   try {
-    const pick = await $.model.classify(text, LABELS, { model: 'haiku' })
+    const [lo, hi] = windowOf(s)
+    const allowed = LABELS.slice(lo, hi + 1) // the user's window: nothing outside it is offered
+    const pick = allowed.length === 1 ? allowed[0] : await $.model.classify(`${text}\nOnly these options are allowed: ${allowed.join(', ')}.`, allowed, { model: 'haiku' })
     const at = pick ? LABELS.indexOf(pick) : -1
-    if (at < 0) return null
+    if (at < lo || at > hi) return null
     const [model, effort] = LADDER[at]!
-    const size = sizeOf(turn.task)
-    if (s.override !== 'auto') return { model: s.override, effort, size, isEscalated: false, isManual: true, phase: phase ?? undefined, isJudged: true }
-    return { model, effort, size, isEscalated: false, isManual: false, phase: phase ?? undefined, isJudged: true }
+    return { model, effort, size: sizeOf(turn.task), isEscalated: false, isManual: lo === hi, phase: phase ?? undefined, isJudged: true }
   } catch { return null }
 }
 
@@ -156,14 +166,15 @@ function routeFor(s: RouterSettings, text: string): Route {
   let rung = TABLE[s.level]![SIZES.indexOf(size)]!
   const isEscalated = s.escalate && RETRY.test(text)
   if (isEscalated) rung = Math.min(LADDER.length - 1, rung + 1)
+  const [lo, hi] = windowOf(s)
+  rung = Math.max(lo, Math.min(hi, rung))
   const [model, effort] = LADDER[rung]!
-  if (s.override !== 'auto') return { model: s.override, effort, size, isEscalated, isManual: true }
-  return { model, effort, size, isEscalated, isManual: false }
+  return { model, effort, size, isEscalated, isManual: lo === hi }
 }
 
-function bump(r: Route): Route {
+function bump(r: Route, hi: number): Route {
   const at = LADDER.findIndex(([m, f]) => m === r.model && f === r.effort)
-  if (r.isManual || at < 0 || at === LADDER.length - 1) return r
+  if (at < 0 || at >= hi) return r // the top of the window is as high as it goes
   const [model, effort] = LADDER[at + 1]!
   return { ...r, model, effort, isEscalated: true }
 }
@@ -190,12 +201,17 @@ export const register: Register = on => {
     const arg = String((e as { args?: string }).args ?? '').trim().toLowerCase()
     if (arg === 'on' || arg === 'off') await save($, s => ({ ...s, isOn: arg === 'on' }))
     else if (/^[1-5]$/.test(arg)) await save($, s => ({ ...s, level: Number(arg), isOn: true }))
-    else if (['auto', 'haiku', 'sonnet', 'opus'].includes(arg)) await save($, s => ({ ...s, override: arg as Override }))
+    else if (arg === 'auto') await save($, s => ({ ...s, override: 'auto', floor: 0, ceil: LADDER.length - 1 }))
+    else if (['haiku', 'sonnet', 'opus'].includes(arg)) await save($, s => ({ ...s, override: 'auto', floor: LEGACY[arg]![0], ceil: LEGACY[arg]![1] }))
+    else if (/^(\d)-(\d)$/.test(arg)) { // /router 2-5: the window, by rung number
+      const [a, b] = arg.split('-').map(n => clampRung(Number(n) - 1)) as [number, number]
+      await save($, s => ({ ...s, override: 'auto', floor: Math.min(a, b), ceil: Math.max(a, b), isOn: true }))
+    }
     else if (arg === 'escalate') await save($, s => ({ ...s, escalate: !s.escalate }))
     const s = await read($, settings)
     return {
       text: s.isOn
-        ? `Auto routing on · Efficiency ${s.level}/5 (${LEVEL_NAMES[s.level]}) · model ${s.override === 'auto' ? 'auto' : cap(s.override)} · escalate ${s.escalate ? 'on' : 'off'}`
+        ? `Auto routing on · ${windowText(...windowOf(s))} · leaning ${LEVEL_NAMES[s.level]} · escalate ${s.escalate ? 'on' : 'off'}`
         : 'Auto routing off',
     }
   })
@@ -223,7 +239,7 @@ export const register: Register = on => {
     const n = (await read($, failures)) + 1
     await update($, failures, () => n)
     if (n === 2) {
-      const up = bump(r)
+      const up = bump(r, windowOf(s)[1])
       if (up !== r) {
         await update($, current, () => up)
         $.ui.toast(`Escalated to ${label(up)} after repeated failures`)
@@ -275,8 +291,7 @@ function levelText(level: number) {
 async function routerStatus($: any) {
   const s = await effective($)
   return !s.isOn ? 'Off · uses the model you pick'
-    : s.override !== 'auto' ? `On · pinned to ${cap(s.override)}`
-    : `On · ${LEVEL_NAMES[s.level]}${s.leaner ? ' (usage target)' : ''}`
+    : `On · ${windowText(...windowOf(s))}${s.leaner ? ' (usage target)' : ''}`
 }
 
 export async function overview($: any, els: any) {
@@ -287,7 +302,7 @@ export async function overview($: any, els: any) {
 export async function page($: any, els: any) {
   const s = await read($, settings)
   const r = (await read($, current)) ?? (await read($, last))
-  const pinned = s.override !== 'auto'
+  const [lo, hi] = windowOf(s)
   const off = !s.isOn
   return [
     SettingGroup(els, 'router-g1', null, [
@@ -295,17 +310,16 @@ export async function page($: any, els: any) {
         Switch(els, 'router-switch', s.isOn, 'Auto routing', () => save($, x => ({ ...x, isOn: !x.isOn })))),
     ]),
     SettingGroup(els, 'router-g2', 'Routing', [
-      SettingRow(els, 'router-lvl', 'Efficiency',
-        pinned ? `Pinned to ${cap(s.override)} · choose Auto to use the slider` : s.judge !== false ? 'How the judge leans when a task could go either way' : 'Moves between stronger and cheaper models for each message',
-        Slider(els, 'router-level', 5, s.level - 1, null, i => save($, x => ({ ...x, level: i + 1, override: 'auto', isOn: true })),
-          { labels: SLIDER_LABELS, value: levelText(s.level), disabled: off || pinned }),
-        { stacked: true, disabled: off || pinned }),
-      SettingRow(els, 'router-model', 'Model', 'Auto follows the slider; pick one to always use it',
-        Segmented(els, 'router-m', [
-          { value: 'auto', label: 'Auto' }, { value: 'haiku', label: 'Haiku' },
-          { value: 'sonnet', label: 'Sonnet' }, { value: 'opus', label: 'Opus' },
-        ], s.override, v => save($, x => ({ ...x, override: v as Override })), off),
+      SettingRow(els, 'router-win', 'Model window',
+        'Every option the router can use, cheapest to strongest. Press a stop to move the nearer end: it only ever picks inside the window, and never steps up past its top',
+        RangeSlider(els, 'router-window', LADDER.length, lo, hi, (a, b) => save($, x => ({ ...x, override: 'auto', floor: a, ceil: b, isOn: true })),
+          { labels: WINDOW_LABELS, value: windowText(lo, hi), disabled: off, w: 400 }),
         { stacked: true, disabled: off }),
+      SettingRow(els, 'router-lvl', 'Leaning',
+        lo === hi ? 'The window is one option, so there is nothing to lean between' : s.judge !== false ? 'How the judge leans inside the window when a task could go either way' : 'Where in the window each message lands, by its size',
+        Slider(els, 'router-level', 5, s.level - 1, null, i => save($, x => ({ ...x, level: i + 1, isOn: true })),
+          { labels: SLIDER_LABELS, value: levelText(s.level), disabled: off || lo === hi }),
+        { stacked: true, disabled: off || lo === hi }),
       SettingRow(els, 'router-judge', 'Judge each task and phase', 'Haiku picks the model and effort when you send a message, and again as the work moves from reading to editing to testing (a small Haiku call each time). Off: picks by message length',
         Switch(els, 'router-j', s.judge !== false, 'Judge each task and phase', () => save($, x => ({ ...x, judge: x.judge === false })), off),
         { disabled: off }),
@@ -325,7 +339,7 @@ export async function sessionStart($: any, e: any, next: any) {
     if (stored) await update($, settings, s => ({ ...s, ...stored }))
     await $.command.register({
       name: 'router',
-      description: 'Model router: on | off | 1-5 | auto | haiku | sonnet | opus | escalate',
+      description: 'Model router: on | off | 1-5 (leaning) | 1-6 window, e.g. 2-5 | auto | haiku | sonnet | opus | escalate',
     })
     const result = await next(e)
     // Open after the other rail widgets (Remote Control, Caffeinator) have taken their seats.
