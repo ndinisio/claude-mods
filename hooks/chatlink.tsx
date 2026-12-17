@@ -1,6 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 import { EmptyState, SettingGroup, SettingRow } from './claude-ui.tsx'
+import { isUserPrompt } from './origin.tsx'
 
 import type { Link, Peer, View } from '../types'
 
@@ -9,12 +10,6 @@ import type { Link, Peer, View } from '../types'
 // running this mod); each session mirrors them into $.state for drawing.
 
 const PANE = 'chatlink'
-const ROW = 'chatlink-row'
-const linkSvg =
-  `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" ` +
-  `stroke="#8A8A8A" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">` +
-  `<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/>` +
-  `<path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>`
 const TAG = /⟦ChatLink · from “([^”]*)” · link (\w+) · hop (\d+)(?: · reply to “([^”]*)”)?⟧/
 const QUIET = '[chatlink:quiet]'
 const FALLBACK = '[chatlink:fallback]'
@@ -42,6 +37,11 @@ const keyOf = (l: Link, k: { key: string; cli: string }) =>
   l.members.find(m => m.key === k.key || m.cli === k.cli)?.key ?? k.key
 const canSend = (l: Link, from: string, to: string) =>
   l.dir === 'both' || (l.dir === 'out' ? from === l.origin : to === l.origin)
+const dirText = (l: Link, who: { key: string; cli: string }) =>
+  l.dir === 'both' ? 'both ways' : (l.dir === 'out') === (keyOf(l, who) === l.origin) ? 'from this chat' : 'into this chat'
+const others = (l: Link, who: { key: string; cli: string }) =>
+  l.members.filter(m => m.key !== keyOf(l, who)).map(m => m.title).join(', ') || 'Linked chat'
+const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
 
 // The turn being answered was started by a relay: its link and hop.
 let inbound: { link: string; hop: number } | null = null
@@ -311,7 +311,8 @@ export const register: Register = on => {
 
 
   // Right-click menu on any transcript row.
-  on('ui.render', { component: 'ContextMenu' }, async ($, e) => {
+  on('ui.render', { component: 'ContextMenu' }, async ($, e, next) => {
+    const rest = await next(e) // other plugins' rows stay in the menu
     const { Box, Button, Text } = $.ui.resolve(e)
     const who = await read($, me)
     const mine = (await read($, links)).filter(l => isMine(l, who))
@@ -324,6 +325,7 @@ export const register: Register = on => {
             Manage chat links <Text dimColor>{`${mine.length} link${mine.length > 1 ? 's' : ''}`}</Text>
           </Button>]
         : []),
+      ...(rest ? [<Box key="rest" flexDirection="column">{rest}</Box>] : []),
     ]}</Box>)
   })
 
@@ -349,30 +351,21 @@ export const register: Register = on => {
     if (v.page === 'manage') {
       const mine = (await read($, links)).filter(l => isMine(l, who))
       const c = await read($, counts)
-      const dirText = (l: Link) =>
-        l.dir === 'both' ? 'both ways' : (l.dir === 'out') === (keyOf(l, who) === l.origin) ? 'from this chat' : 'into this chat'
       return (
         <Box flexDirection="column" padding={1}>
           {header('Chat links', 'Links this chat is part of. Pausing or unlinking applies to every chat in the link.')}
           {mine.length === 0 && <Text dimColor>This chat isn’t linked yet.</Text>}
           {mine.map(l => (
             <Box key={`l-${l.id}`} flexDirection="column" backgroundColor="border" padding="md" marginBottom="sm">
-              <Text bold>{l.members.filter(m => m.key !== keyOf(l, who)).map(m => m.title).join(', ')}</Text>
+              <Text bold>{others(l, who)}</Text>
               <Text dimColor>
-                {[l.replies && 'final replies', l.prompts && 'user messages'].filter(Boolean).join(' + ')} · {dirText(l)} · {c[l.id] ?? 0}/{l.cap} relays sent · up to {l.maxHops} hops
+                {[l.replies && 'final replies', l.prompts && 'user messages'].filter(Boolean).join(' + ')} · {dirText(l, who)} · {c[l.id] ?? 0}/{l.cap} relays sent · up to {l.maxHops} hops
               </Text>
               {l.note !== '' && <Text dimColor>“{l.note}”</Text>}
               {l.paused && <Text color="warning">Paused{l.pausedWhy ? ` — ${l.pausedWhy}` : ''}</Text>}
               <Box flexDirection="row" gap={1} marginTop={1}>
-                <Button key={`p-${l.id}`} variant="secondary" onPress={async () => {
-                  if (l.paused) await $.store.set(`count:${l.id}:${who.cli}`, 0)
-                  await saveLinks($, ls => ls.map(x => (x.id === l.id ? { ...x, paused: !x.paused, pausedWhy: undefined } : x)))
-                  await refresh($)
-                }}>{l.paused ? 'Resume' : 'Pause'}</Button>
-                <Button key={`u-${l.id}`} variant="secondary" onPress={async () => {
-                  await saveLinks($, ls => ls.filter(x => x.id !== l.id))
-                  $.ui.toast('Link removed.')
-                }}>Unlink</Button>
+                <Button key={`p-${l.id}`} variant="secondary" onPress={() => togglePause($, l, who.cli)}>{l.paused ? 'Resume' : 'Pause'}</Button>
+                <Button key={`u-${l.id}`} variant="secondary" onPress={() => unlink($, l.id)}>Unlink</Button>
               </Box>
             </Box>
           ))}
@@ -421,7 +414,7 @@ export const register: Register = on => {
             <Button key="back" variant="secondary" onPress={() => set(x => ({ ...x, page: 'pick' }))}>Back</Button>
             <Button key="create" variant="primary" onPress={async () => {
               if (!ok) { $.ui.toast('Choose at least one thing to share.'); return }
-              const id = Math.random().toString(36).slice(2, 10)
+              const id = newId()
               const members = [
                 { key: who.key, cli: who.cli, title: who.title },
                 ...v.picked.map(k => byKey.get(k)).filter((p): p is Peer => !!p).map(p => ({ key: p.key, cli: p.cli, title: p.title })),
@@ -458,9 +451,9 @@ export const register: Register = on => {
         {header('Link chat', 'Choose the chats this one should talk to. Linked chats pass replies to each other automatically.')}
         <Input key="q" placeholder="Search chats" value={v.query} onInput={t => set(x => ({ ...x, query: t, shown: PAGE }))} onSubmit={() => {}} />
         <Box flexDirection="row" gap={2} marginTop={1}>
-          <Box flexDirection="column" width="50%" backgroundColor="border" padding="md">
+          <Box flexDirection="column" width="50%" flexShrink={1} minWidth={0} backgroundColor="border" padding="md">
             <Text bold>Code</Text>
-            {shown.length === 0 && <Text dimColor>No other Code sessions found.</Text>}
+            {shown.length === 0 && <Text dimColor>{q ? `No chats match “${v.query}”.` : 'No other Code sessions found.'}</Text>}
             {shown.slice(0, v.shown).map(row)}
             {shown.length > v.shown && (
               <Button key="more" plain dimColor onPress={() => set(x => ({ ...x, shown: x.shown + PAGE }))}>
@@ -468,12 +461,12 @@ export const register: Register = on => {
               </Button>
             )}
           </Box>
-          <Box flexDirection="column" width="50%" backgroundColor="border" padding="md">
+          <Box flexDirection="column" width="50%" flexShrink={1} minWidth={0} backgroundColor="border" padding="md">
             <Text bold>Chat &amp; Cowork</Text>
             <Text dimColor>
               Chats and Cowork tasks run on Claude’s servers or in a sandbox that mods can’t reach, so they can’t be linked yet.
             </Text>
-            <Text dimColor>Code sessions — in this app or a terminal — can be linked on the left.</Text>
+            <Text dimColor>Code sessions (in this app, a terminal, Remote Control or the cloud) can be linked on the left.</Text>
           </Box>
         </Box>
         <Box flexDirection="row" justifyContent="space-between" alignItems="center" marginTop={1}>
@@ -502,6 +495,7 @@ async function togglePause($: any, l: Link, cli: string) {
 async function unlink($: any, id: string) {
   await saveLinks($, ls => ls.filter(x => x.id !== id))
   await refresh($)
+  $.ui.toast('Link removed.')
 }
 
 async function mine($: any) {
@@ -523,10 +517,8 @@ export async function page($: any, els: any) {
   const { Box, Button } = els
   const { who, list } = await mine($)
   const active = list.filter(l => !l.paused).length
-  const dir = (l: Link) => l.dir === 'both' ? 'both ways' : (l.dir === 'out') === (keyOf(l, who) === l.origin) ? 'from this chat' : 'into this chat'
-  const rows = list.map(l => SettingRow(els, `chatlink-l-${l.id}`,
-    l.members.filter(m => m.key !== keyOf(l, who)).map(m => m.title).join(', ') || 'Linked chat',
-    `${l.paused ? `Paused${l.pausedWhy ? ` · ${l.pausedWhy}` : ''}` : 'Active'} · ${[l.replies && 'replies', l.prompts && 'messages'].filter(Boolean).join(' and ')} · ${dir(l)}`,
+  const rows = list.map(l => SettingRow(els, `chatlink-l-${l.id}`, others(l, who),
+    `${l.paused ? `Paused${l.pausedWhy ? ` · ${l.pausedWhy}` : ''}` : 'Active'} · ${[l.replies && 'replies', l.prompts && 'messages'].filter(Boolean).join(' and ')} · ${dirText(l, who)}`,
     <Box flexDirection="row" gap="sm">
       <Button key={`chatlink-p-${l.id}`} variant="secondary" label={l.paused ? 'Resume' : 'Pause'} onPress={() => togglePause($, l, who.cli)} />
       <Button key={`chatlink-u-${l.id}`} variant="secondary" label="Unlink" onPress={() => unlink($, l.id)} />
@@ -567,7 +559,8 @@ export async function turnComplete($: any, e: any, next: any) {
 export async function promptSubmit($: any, e: any, next: any) {
     const r = await next(e)
     if (e.command || e.isMeta) return r
-    const m = TAG.exec(e.text)
+    const m = TAG.exec(String(e.text ?? ''))
+    if (!m && !isUserPrompt(e)) return r // notifications and other plugins' prompts are not yours to relay
     if (m) {
       inbound = { link: m[2]!, hop: Number(m[3]) }
       if (m[4]) void adopt($, m[2]!, m[1]!, m[4]!)
@@ -578,11 +571,4 @@ export async function promptSubmit($: any, e: any, next: any) {
       void relay($, 'prompt', e.text, 1).catch(err => failed($, err))
     }
     return r
-}
-
-// A few words for the Mods bar above the prompt.
-export async function glance($: any): Promise<string> {
-  const who = await read($, me)
-  const n = (await read($, links)).filter(l => isMine(l, who) && !l.paused).length
-  return n ? `${n} link${n > 1 ? 's' : ''}` : ''
 }

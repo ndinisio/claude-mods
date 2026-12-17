@@ -1,1 +1,17 @@
-{ "name": "mods", "owner": { "name": "local" }, "plugins": [ { "name": "mods", "source": "./", "description": "Mods menu beside the prompt." } ] }
+{
+ "name": "mods",
+ "owner": {
+  "name": "ndinisio"
+ },
+ "description": "Claude Code mods: keep-awake, model routing, usage targets, chat links, prompt refining and efficient mode.",
+ "plugins": [
+  {
+   "name": "mods",
+   "source": "./",
+   "description": "Mods window with Caffeinator, Model Router, Usage target, Chat Link, /refine and /efficient.",
+   "author": {
+    "name": "ndinisio"
+   }
+  }
+ ]
+}

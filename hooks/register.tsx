@@ -11,7 +11,7 @@ import { overview as efficientOverview, page as efficientPage, register as effic
 import { overview as chatlinkOverview, page as chatlinkPage, register as chatlink, sessionStart as chatlinkSessionStart, turnComplete as chatlinkTurnComplete, promptSubmit as chatlinkPromptSubmit } from './chatlink.tsx'
 
 // The Mods window (/mods): a Settings Window with a General overview and a page per mod.
-// To add a mod: give its module `overview`, `page` and `glance`, then list it in NAV and PAGES below.
+// To add a mod: give its module `overview` and `page`, then list it in NAV and PAGES below.
 const MENU = 'mods'
 const current = atom({ plugin: 'mods', key: 'mods-page' } as const, 'general')
 
@@ -51,19 +51,16 @@ async function body($: any, els: any, id: string) {
   ]
 }
 
-let isOpen = false
+// `ui.open` resolves once the pane is drawn, not when it closes: ask the engine whether it is up.
+const isUp = async ($: EngineInterface) => (await $.ui.panes().catch(() => [])).some((p: any) => p.id === MENU)
 
 async function close($: EngineInterface) {
-  isOpen = false
   await $.ui.close({ id: MENU }).catch(() => {})
 }
 
-async function toggle($: EngineInterface) {
-  if (isOpen) { isOpen = false; await $.ui.close({ id: MENU }).catch(() => {}); return }
-  isOpen = true
-  // 'full' is the Settings Window placement; this engine (2.1.328) drops it, so also ask for a wide, tall pane.
-  void $.ui.open({ id: MENU, title: 'Mods', focus: true, closeOnEscape: true, placement: 'full', columns: 160, rows: 48 } as any)
-    .finally(() => { isOpen = false })
+async function open($: EngineInterface) {
+  // 'full' is the Settings Window placement; engines that drop it still get a wide, tall pane.
+  return $.ui.open({ id: MENU, title: 'Mods', focus: true, closeOnEscape: true, placement: 'full', columns: 160, rows: 48 } as any)
 }
 
 export const register: Register = (on, ctx) => {
@@ -81,8 +78,12 @@ export const register: Register = (on, ctx) => {
     // `/mods <page>` opens straight to a page: general, caffeinator, router, usage, chatlink.
     const want = String(e.args ?? '').trim().toLowerCase()
     const page = NAV.find(n => n.id === want || n.label.toLowerCase() === want)
-    if (page) { await update($, current, () => page.id); if (!isOpen) await toggle($) } else await toggle($)
-    return { text: isOpen ? `Opened ${page?.label ?? 'Mods'} · Esc closes` : 'Closed Mods' }
+    if (want && !page) return { text: `Unknown page "${want}". Try: ${NAV.map(n => n.id).join(', ')}` }
+    if (!page && await isUp($)) { await close($); return { text: 'Closed Mods' } }
+    if (page) await update($, current, () => page.id)
+    const r: any = await open($).catch((err: any) => ({ isPlaced: false, reason: String(err?.message ?? err) }))
+    if (r && r.isPlaced === false && r.reason) return { text: `Mods isn't shown yet: ${r.reason}` }
+    return { text: `Opened ${page?.label ?? 'Mods'} · Esc closes` }
   })
 
   on('ui.render', { component: 'Pane', requestId: MENU }, async ($, e) => {

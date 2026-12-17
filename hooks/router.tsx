@@ -2,29 +2,19 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 import { InfoRow, Segmented, SettingGroup, SettingRow, Slider, Switch } from './claude-ui.tsx'
 
-import type { Override, Route, RouterSettings } from '../types'
+import type { Override, Pressure, Route, RouterSettings } from '../types'
 import { isUserPrompt } from './origin.tsx'
 
-const P = 'model-router'
-const PANE = 'model-router'
 const DEFAULTS: RouterSettings = { isOn: false, level: 3, override: 'auto', escalate: true, judge: true }
 
 const settings = atom({ plugin: 'mods', key: 'router-prefs' } as const, DEFAULTS)
 const current = atom({ plugin: 'mods', key: 'router-current' } as const, null as Route | null)
 const last = atom({ plugin: 'mods', key: 'router-last' } as const, null as Route | null)
-const expanded = atom({ plugin: 'mods', key: 'router-menu' } as const, false)
-const ACCENT = '#257de0' // Claude's accent blue (design system)
-const toggleSvg = (on: boolean) =>
-  `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="18" viewBox="0 0 36 20">` +
-  `<rect x="0" y="0" width="36" height="20" rx="10" fill="${on ? ACCENT : 'rgba(127,127,127,0.32)'}"/>` +
-  `<circle cx="${on ? 26 : 10}" cy="10" r="8" fill="#fff"/></svg>`
-// Outline "route" icon: two nodes joined by a forked path.
-const ICON =
-  `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" ` +
-  `stroke="#8A8A8A" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">` +
-  `<circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="6" r="2.2"/><circle cx="18" cy="18" r="2.2"/>` +
-  `<path d="M6 15.8V12a4 4 0 0 1 4-4h5.8"/><path d="M8.2 18h7.6"/></svg>`
 const failures = atom({ plugin: 'mods', key: 'router-failures' } as const, 0)
+// Published by Usage target: while spending runs ahead of a target, lean one level more efficient.
+const pressure = atom({ plugin: 'mods', key: 'usage-pressure' } as const, { status: 'off', prefersEfficiency: false } as Pressure, { shape: 'pressure-1' })
+const SUBMIT_WAIT_MS = 3000 // how long a send waits for Haiku's pick before falling back to the quick estimate
+const FIRST_STEP_WAIT_MS = 2000 // a pick still pending at the first request gets this much longer
 
 type Effort = Route['effort']
 type Size = Route['size']
@@ -119,7 +109,7 @@ async function switchFailed($: EngineInterface, r: Route, got: string) {
 
 // After each tool call: note the phase; two calls in a row in a new one start a re-judgement.
 async function notePhase($: EngineInterface, e: any) {
-  const s = await read($, settings)
+  const s = await effective($)
   if (!s.isOn || !s.judge || !turn.task) return
   const ph = phaseOf(e)
   turn.recent.push(brief(e)); if (turn.recent.length > 12) turn.recent.shift()
@@ -178,6 +168,14 @@ function bump(r: Route): Route {
   return { ...r, model, effort, isEscalated: true }
 }
 
+// The settings as routing uses them: one level leaner while Usage target reports overspending.
+async function effective($: EngineInterface): Promise<RouterSettings & { leaner: boolean }> {
+  const s = await read($, settings)
+  const p = await read($, pressure)
+  const leaner = Boolean(s.isOn && s.override === 'auto' && p?.prefersEfficiency && s.level < 5)
+  return { ...s, level: leaner ? s.level + 1 : s.level, leaner }
+}
+
 async function save($: EngineInterface, fn: (s: RouterSettings) => RouterSettings) {
   await update($, settings, fn)
   await $.store.set('router-settings', await read($, settings))
@@ -206,7 +204,7 @@ export const register: Register = on => {
 
   // Apply it to every model request of that turn.
   on('turn.step', async function* ($, e, next) {
-    if (!e.agentId) await takeJudgement($, e.index === 0 ? 8000 : 0) // the first request waits for the task's judgement
+    if (!e.agentId) await takeJudgement($, e.index === 0 ? FIRST_STEP_WAIT_MS : 0) // the first request waits for the task's judgement
     const r = e.agentId ? null : await read($, current)
     const res = yield* next(r ? { ...e, model: r.model, effort: r.effort } : e)
     const got = String((res as any)?.usage?.model ?? '')
@@ -244,6 +242,7 @@ export const register: Register = on => {
       if (!l) return row
       r = l
       badges.set(e.requestId, l)
+      if (badges.size > 200) badges.delete(badges.keys().next().value!)
     }
     const { Box, Text } = $.ui.resolve(e)
     return (
@@ -263,31 +262,6 @@ export const register: Register = on => {
     return next({ ...e, props: { ...e.props, modes: [...e.props.modes, 'auto routing'] } })
   })
 
-  on('ui.render', { component: 'ContextMenu' }, async ($, e, next) => {
-    if (e.props.row?.requestId !== PANE) return next(e)
-    const { Box, Button } = $.ui.resolve(e)
-    const s = await read($, settings)
-    return (
-      <Box flexDirection="column">
-        {menuRows(s).map(r => (
-          <Button key={r.key} label={r.label} onPress={() => void save($, r.apply)} />
-        ))}
-      </Box>
-    )
-  })
-
-  // One slim rail row like "Remote Control", in Caffeinator's "Mods" section.
-}
-
-type Row = { key: string; label: string; apply: (s: RouterSettings) => RouterSettings }
-function menuRows(s: RouterSettings): Row[] {
-  const tick = (b: boolean) => (b ? '✓ ' : '   ')
-  return [
-    { key: 'power', label: s.isOn ? 'Turn off' : 'Turn on', apply: x => ({ ...x, isOn: !x.isOn }) },
-    ...[1, 2, 3, 4, 5].map(n => ({ key: `lvl-${n}`, label: `${tick(s.level === n)}Efficiency: ${LEVEL_NAMES[n]}`, apply: (x: RouterSettings) => ({ ...x, level: n, isOn: true }) })),
-    ...(['auto', 'haiku', 'sonnet', 'opus'] as Override[]).map(m => ({ key: `m-${m}`, label: `${tick(s.override === m)}Model: ${m === 'auto' ? 'Auto' : cap(m)}`, apply: (x: RouterSettings) => ({ ...x, override: m }) })),
-    { key: 'esc', label: `${tick(s.escalate)}Escalate on failure`, apply: x => ({ ...x, escalate: !x.escalate }) },
-  ]
 }
 
 // The Mods window: `overview` feeds the General row, `page` draws this mod's page.
@@ -299,10 +273,10 @@ function levelText(level: number) {
 }
 
 async function routerStatus($: any) {
-  const s = await read($, settings)
+  const s = await effective($)
   return !s.isOn ? 'Off · uses the model you pick'
     : s.override !== 'auto' ? `On · pinned to ${cap(s.override)}`
-    : `On · ${LEVEL_NAMES[s.level]}`
+    : `On · ${LEVEL_NAMES[s.level]}${s.leaner ? ' (usage target)' : ''}`
 }
 
 export async function overview($: any, els: any) {
@@ -335,7 +309,7 @@ export async function page($: any, els: any) {
       SettingRow(els, 'router-judge', 'Judge each task and phase', 'Haiku picks the model and effort when you send a message, and again as the work moves from reading to editing to testing (a small Haiku call each time). Off: picks by message length',
         Switch(els, 'router-j', s.judge !== false, 'Judge each task and phase', () => save($, x => ({ ...x, judge: x.judge === false })), off),
         { disabled: off }),
-      SettingRow(els, 'router-esc', 'Step up after failures', 'Retries a failed turn on a stronger model',
+      SettingRow(els, 'router-esc', 'Step up after failures', 'Moves up one step after two failed tool calls, or when you say it still doesn’t work',
         Switch(els, 'router-e', s.escalate, 'Step up after failures', () => save($, x => ({ ...x, escalate: !x.escalate })), off),
         { disabled: off }),
     ]),
@@ -361,7 +335,7 @@ export async function sessionStart($: any, e: any, next: any) {
 // Run by the hub's single `turn.start` hook (one module per plugin).
 export async function turnStart($: any, e: any, next: any) {
     if (!e.agentId) {
-      const s = await read($, settings)
+      const s = await effective($)
       await update($, failures, () => 0)
       const plan = planned && planned.text === String(e.text ?? '') ? planned : null
       planned = null
@@ -380,7 +354,7 @@ let planned: { text: string; route: Route; pending: Promise<Route | null> | null
 export async function promptSubmit($: any, e: any, next: any) {
   planned = null
   if (!isUserPrompt(e)) return next(e)
-  const s = await read($, settings)
+  const s = await effective($)
   const text = String(e.text ?? '')
   if (!s.isOn || !text.trim()) return next(e)
   let route = routeFor(s, text)
@@ -388,7 +362,7 @@ export async function promptSubmit($: any, e: any, next: any) {
   if (s.judge !== false) {
     turn.task = text; turn.recent = []
     const p = judge($, s, null, null)
-    const r = await Promise.race([p, $.clock.sleep(8000).then(() => undefined)]).catch(() => null)
+    const r = await Promise.race([p, $.clock.sleep(SUBMIT_WAIT_MS).then(() => undefined)]).catch(() => null)
     if (r) route = r
     else if (r === undefined) pending = p
   }
@@ -405,12 +379,4 @@ export async function turnComplete($: any, e: any, next: any) {
       $.ui.status(r ? `Routed: ${label(r)}` : undefined)
     }
     return next(e)
-}
-
-// A few words for the Mods bar above the prompt.
-export async function glance($: any): Promise<string> {
-  const s = await read($, settings)
-  if (!s.isOn) return ''
-  const r = (await read($, current)) ?? (await read($, last))
-  return s.override !== 'auto' ? cap(s.override) : r ? `Auto · ${cap(r.model)}` : 'Auto routing'
 }

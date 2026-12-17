@@ -4,26 +4,13 @@ import { EmptyState, Segmented, SettingGroup, SettingRow, Switch } from './claud
 
 import type { Status } from '../types'
 
-// One shared `caffeinate` (bin/caffeinator.sh) serves every chat; each chat's
-// widget only reads and drives it, so all switches agree.
-const WIDGET = 'caffeinator'
+// One shared `caffeinate` (bin/caffeinator.sh) serves every chat; each chat only reads and
+// drives it, so all switches agree.
 const OFF: Status = {
   on: false, mode: 'manual', until: 0, now: 0,
   clamshell: false, lowpower: false, display: true, busy: 0,
 }
 const status = atom({ plugin: 'mods', key: 'caffeinator-status' } as const, OFF, { shape: 'status-1' })
-const menuOpen = atom({ plugin: 'mods', key: 'caffeinator-menu' } as const, false, { shape: 'menu-1' })
-
-const ACCENT = '#257de0' // Claude's accent blue (design system)
-const toggleSvg = (on: boolean) =>
-  `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="18" viewBox="0 0 36 20">` +
-  `<rect x="0" y="0" width="36" height="20" rx="10" fill="${on ? ACCENT : 'rgba(127,127,127,0.32)'}"/>` +
-  `<circle cx="${on ? 26 : 10}" cy="10" r="8" fill="#fff"/></svg>`
-const cupSvg =
-  `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" ` +
-  `stroke="#8A8A8A" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">` +
-  `<path d="M4 9h12v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5V9z"/><path d="M16 11h1.5a2.5 2.5 0 0 1 0 5H16"/>` +
-  `<path d="M8 3c0 1.2 1 1.2 1 2.4M12 3c0 1.2 1 1.2 1 2.4"/></svg>`
 
 const HOURS = [1, 2, 4]
 
@@ -68,12 +55,16 @@ async function run($: Engine, ...args: string[]): Promise<Status | undefined> {
   const r = await $.process.run(['/bin/sh', script, ...args], { timeoutMs: 120_000 })
   const line = r.stdout.trim().split('\n').pop() ?? ''
   if (!line.startsWith('{')) return undefined
-  const s = JSON.parse(line) as Status
+  let s: Status
+  try { s = { ...OFF, ...JSON.parse(line) } } catch { return undefined }
   await update($, status, () => s)
   return s
 }
 
 // Every action the switch, the right-click menu and /caffeinate share.
+const ACTIONS = ['toggle', 'on', 'off', 'idle', 'chats', 'display', 'lid', 'lowpower', 'hide', 'quit']
+const isAction = (a: string) => ACTIONS.includes(a) || /^\d+h$/.test(a) && Number(a.slice(0, -1)) >= 1 && Number(a.slice(0, -1)) <= 24
+
 async function act($: Engine, what: string): Promise<void> {
   const s = await read($, status)
   const say = (t: string) => $.ui.toast(t)
@@ -108,22 +99,6 @@ async function act($: Engine, what: string): Promise<void> {
   }
 }
 
-function menuRows(s: Status) {
-return [
-  ...HOURS.map(h => ({ key: `${h}h`, label: `${s.on && s.mode === 'timer' && Math.ceil((s.until - s.now) / 3600) === h ? '✓ ' : ''}Keep awake for ${h} hour${h > 1 ? 's' : ''}` })),
-  { key: 'idle', label: `${s.on && s.mode === 'idle' ? '✓ ' : ''}Keep awake until I'm idle` },
-  { key: 'chats', label: `${s.on && s.mode === 'sessions' ? '✓ ' : ''}Until all chats finish, then sleep` },
-  { key: 'on', label: `${s.on && s.mode === 'manual' ? '✓ ' : ''}Keep awake indefinitely` },
-  { key: 'display', label: `${s.display ? '✓ ' : ''}Keep display on` },
-  { key: 'lid', label: `${s.clamshell ? '✓ ' : ''}Stay awake with lid closed (admin)` },
-  { key: 'lowpower', label: `${s.lowpower ? '✓ ' : ''}Claude-only low-power mode (admin)` },
-  { key: 'hide', label: 'Hide other apps' },
-  { key: 'quit', label: 'Quit other apps…' },
-  ...(s.on ? [{ key: 'off', label: 'Turn off' }] : []),
-]
-}
-
-
 export const register: Register = on => {
 
   // Track which chats are working, for "until all chats finish".
@@ -134,27 +109,12 @@ export const register: Register = on => {
 
   on('command.run', { command: 'caffeinate' }, async ($, e) => {
     if (await isCloud($)) return { text: `Caffeinator: ${CLOUD}.` }
-    const arg = e.args.trim().toLowerCase() || 'toggle'
+    const arg = String(e.args ?? '').trim().toLowerCase() || 'toggle'
+    if (!isAction(arg)) return { text: `Caffeinator: unknown option "${arg}". Use on, off, 1h–24h, idle, chats, display, lid, lowpower, hide or quit.` }
     await act($, arg)
     const s = await read($, status)
     return { text: s.on ? `Caffeinator: ${caption(s)}.` : 'Caffeinator is off; the Mac can sleep normally.' }
   })
-
-  on('ui.render', { component: 'ContextMenu' }, async ($, e, next) => {
-    if (e.props.row?.requestId !== WIDGET) return next(e)
-    const { Box, Button } = $.ui.resolve(e)
-    const s = await read($, status)
-    return (
-      <Box flexDirection="column">
-        {menuRows(s).map(r => (
-          <Button key={r.key} label={r.label} onPress={() => act($, r.key)} />
-        ))}
-      </Box>
-    )
-  })
-
-  // One slim rail row like "Remote Control", under a "Mods" header (this mod
-  // draws it; the other mods' rows follow). Same compact form in every seat.
 }
 
 // The Mods window: `overview` feeds the General row, `page` draws this mod's page.
@@ -176,7 +136,7 @@ export async function page($: any, els: any) {
       SettingRow(els, 'caffeinator-for', 'Duration', s.on ? 'How long to stay awake' : 'Picking one turns Caffeinator on',
         Segmented(els, 'caffeinator-len', [
           { value: 'on', label: 'Always' }, { value: '1h', label: '1h' }, { value: '2h', label: '2h' },
-          { value: '4h', label: '4h' }, { value: 'chats', label: 'Until chats finish' },
+          { value: '4h', label: '4h' }, { value: 'idle', label: 'Until idle' }, { value: 'chats', label: 'Until chats finish' },
         ], length, v => act($, v)), { stacked: true }),
     ]),
     SettingGroup(els, 'caffeinator-g2', 'Options', [
@@ -194,11 +154,11 @@ export async function page($: any, els: any) {
 export async function sessionStart($: any, e: any, next: any) {
     const done = await next(e)
     const info = await $.session.info()
-    sid = (info.transcriptPath.split('/').pop() ?? 'unknown').replace(/\.jsonl$/, '')
+    sid = (String(info.transcriptPath ?? '').split(/[\\/]/).pop() || 'unknown').replace(/\.jsonl$/, '')
     await $.command.register({
       name: 'caffeinate',
-      description: 'Keep the Mac awake: on, off, 1h, 2h, 4h, idle, chats, lid, lowpower',
-      argumentHint: '[on|off|1h|2h|4h|idle|chats|lid|lowpower]',
+      description: 'Keep the Mac awake: on, off, 1h–24h, idle, chats, display, lid, lowpower',
+      argumentHint: '[on|off|<n>h|idle|chats|display|lid|lowpower]',
     })
     void run($, 'status')
     $.clock.every(30_000, () => { void run($, 'status') })
@@ -216,10 +176,4 @@ export async function turnComplete($: any, e: any, next: any) {
     const done = await next(e)
     void run($, 'idle', sid)
     return done
-}
-
-// A few words for the Mods bar above the prompt.
-export async function glance($: any): Promise<string> {
-  const s = await read($, status)
-  return !s.on ? '' : s.mode === 'timer' ? `Awake · ${left(s).replace(' left', '')}` : 'Awake'
 }

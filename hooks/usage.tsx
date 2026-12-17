@@ -5,8 +5,6 @@ import { InfoRow, SettingGroup, SettingRow, Slider, Switch } from './claude-ui.t
 import type { Pressure, UsageStatus as Status, Targets, Window } from '../types'
 import { isUserPrompt } from './origin.tsx'
 
-const P = 'usage-target'
-const PANE = 'usage-target'
 const STORE_KEY = 'targets'
 const DEFAULTS: Targets = { five: null, week: null, router: true }
 
@@ -24,16 +22,15 @@ const WIN = {
 type Which = keyof typeof WIN
 
 const LEVELS = [50, 60, 70, 80, 90] as const
-const expanded = atom({ plugin: 'mods', key: 'usage-expanded' } as const, false, { shape: 'expanded-1' })
-const ICON =
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16a8 8 0 1 1 16 0"/><path d="M12 16l4-5"/><circle cx="12" cy="16" r="1.2"/></svg>'
-const meter = (frac: number, color: string) =>
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 4"><rect width="28" height="4" rx="2" fill="currentColor" opacity=".18"/><rect width="${Math.max(0, Math.min(28, 28 * frac)).toFixed(1)}" height="4" rx="2" fill="${color}"/></svg>`
-const HUE: Record<Status, string> = { off: 'text-muted', under: 'text-success', 'on-pace': 'text-success', ahead: 'text-warning', near: 'text-warning', over: 'text-danger' }
-const SHORT = { five: '5h', week: 'wk' } as const
-
 async function setTarget($: Api, which: Which, value: number | null) {
   const next = { ...(await read($, targets)), [which]: value }
+  await update($, targets, () => next)
+  await $.store.set(STORE_KEY, next)
+  await refresh($)
+}
+
+async function setRouter($: Api, router: boolean) {
+  const next = { ...(await read($, targets)), router }
   await update($, targets, () => next)
   await $.store.set(STORE_KEY, next)
   await refresh($)
@@ -45,6 +42,7 @@ type Reading = {
   which: Which
   target: number
   used: number
+  known: boolean // false until the engine has reported this window
   pace: number | null
   left: string | null
   status: Exclude<Status, 'off'>
@@ -61,7 +59,8 @@ function fmtLeft(ms: number): string {
 function reading(which: Which, target: number | null, list: Window[], now: number): Reading | null {
   if (target == null) return null
   const w = list.find(x => x.kind === WIN[which].kind)
-  const used = w?.percentUsed ?? 0
+  const known = w != null && Number.isFinite(w.percentUsed)
+  const used = known ? Math.round(w!.percentUsed) : 0
   let pace: number | null = null
   let left: string | null = null
   const reset = w?.resetsAt ? Date.parse(w.resetsAt) : NaN
@@ -72,11 +71,12 @@ function reading(which: Which, target: number | null, list: Window[], now: numbe
     left = fmtLeft(remain)
   }
   let status: Reading['status'] = 'on-pace'
-  if (used >= target) status = 'over'
+  if (!known) status = 'on-pace'
+  else if (used >= target) status = 'over'
   else if (used >= target * 0.9) status = 'near'
   else if (pace != null && used > pace + Math.max(5, target * 0.1)) status = 'ahead'
   else if (pace != null && used < pace - Math.max(10, target * 0.2)) status = 'under'
-  return { which, target, used, pace, left, status }
+  return { which, target, used, known, pace, left, status }
 }
 
 function readings(t: Targets, list: Window[]): Reading[] {
@@ -93,7 +93,7 @@ const ADVICE: Record<Reading['status'], string> = {
 }
 
 function budgetText(t: Targets, list: Window[]): string | null {
-  const rs = readings(t, list)
+  const rs = readings(t, list).filter(r => r.known)
   if (rs.length === 0) return null
   const lines = rs.map(r => {
     const room = Math.max(0, r.target - r.used)
@@ -113,7 +113,7 @@ type Api = Parameters<Hook<'session.measure'>>[0]
 async function refresh($: Api, list?: Window[]) {
   if (list) await update($, windows, () => list.map(w => ({ kind: w.kind, percentUsed: w.percentUsed, resetsAt: w.resetsAt })))
   const t = await read($, targets)
-  const rs = readings(t, await read($, windows))
+  const rs = readings(t, await read($, windows)).filter(r => r.known)
   const worst = rs.reduce<Status>((a, r) => (RANK[r.status] > RANK[a] ? r.status : a), 'off')
   await update($, pressure, () => ({ status: worst, prefersEfficiency: t.router && RANK[worst] >= RANK.ahead }))
   // Toast once per window period when nearing, and again when reaching, the target.
@@ -136,33 +136,22 @@ async function refresh($: Api, list?: Window[]) {
 
 export const register: Register = on => {
 
-  on('command.run', { command: 'usage-target' }, async $ => {
-    await update($, expanded, () => true)
-    return { text: 'Usage target options shown in the Mods section.' }
+  // /usage-target [5h|week] [50|60|70|80|90|off]: set a target, or show where usage stands.
+  on('command.run', { command: 'usage-target' }, async ($, e) => {
+    const words = String(e.args ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean)
+    if (words.length) {
+      const which: Which | null = words.length === 1 ? 'five' : /^(5h|5-hour|five)$/.test(words[0]!) ? 'five' : /^(week|weekly|wk|7d)$/.test(words[0]!) ? 'week' : null
+      const raw = words[words.length - 1]!.replace(/%$/, '')
+      const value = raw === 'off' ? null : LEVELS.includes(Number(raw) as any) ? Number(raw) : undefined
+      if (!which || value === undefined) return { text: `Usage: /usage-target [5h|week] [${LEVELS.join('|')}|off]` }
+      await setTarget($, which, value)
+    }
+    return { text: `Usage target · ${(await usageState($)).status}. Open /mods usage for the sliders.` }
   })
 
   on('session.measure', async ($, e, next) => {
     if (e.changed.includes('rateLimits')) await refresh($, e.rateLimits)
     return next(e)
-  })
-
-
-
-  on('ui.render', { component: 'ContextMenu' }, async ($, e, next) => {
-    if (e.props.row?.requestId !== PANE) return next(e)
-    const { Box, Button, Text } = $.ui.resolve(e)
-    const t = await read($, targets)
-    const item = (which: Which, v: number | null) => (
-      <Button key={`menu-${which}-${v ?? 'off'}`} onPress={() => void setTarget($, which, v)}>
-        {WIN[which].label}: {v == null ? 'No target' : `${v}%`}
-        {t[which] === v ? <Text dimColor> ✓</Text> : null}
-      </Button>
-    )
-    return (
-      <Box flexDirection="column">
-        {(['five', 'week'] as Which[]).flatMap(w => [...LEVELS.map(v => item(w, v)), item(w, null)])}
-      </Box>
-    )
   })
 }
 
@@ -174,7 +163,7 @@ async function usageState($: any) {
   const t = await read($, targets)
   const list = await read($, windows)
   const isOn = t.five != null || t.week != null
-  const status = !isOn ? 'Off · no limit set' : 'On · ' + readings(t, list).map(r => `${WIN[r.which].label} ${r.used}% of ${r.target}%`).join(' · ')
+  const status = !isOn ? 'Off · no limit set' : 'On · ' + readings(t, list).map(r => `${WIN[r.which].label} ${r.known ? `${r.used}%` : '—'} of ${r.target}%`).join(' · ')
   return { t, list, isOn, status }
 }
 
@@ -194,7 +183,8 @@ export async function page($: any, els: any) {
   const block = (which: Which, desc: string) => {
     const target = t[which]
     const r = reading(which, target, list, now)
-    const used = r?.used ?? list.find(x => x.kind === WIN[which].kind)?.percentUsed ?? null
+    const w = list.find(x => x.kind === WIN[which].kind)
+    const used = w && Number.isFinite(w.percentUsed) ? Math.round(w.percentUsed) : null
     return [
       SettingRow(els, `usage-${which}-s`, 'Target', desc,
         Slider(els, `usage-${which}`, STOPS.length, target == null ? 0 : LEVELS.indexOf(target as any) + 1, null,
@@ -212,11 +202,16 @@ export async function page($: any, els: any) {
     ]),
     SettingGroup(els, 'usage-g2', '5-hour window', block('five', 'Warns you as you near this share of your 5-hour limit')),
     SettingGroup(els, 'usage-g3', 'Weekly', block('week', 'Warns you as you near this share of your weekly limit')),
+    SettingGroup(els, 'usage-g4', 'When ahead of pace', [
+      SettingRow(els, 'usage-router', 'Lean on Model router', 'While spending runs ahead of a target, the router picks one level more efficient',
+        Switch(els, 'usage-router-s', t.router, 'Lean on Model router', () => setRouter($, !t.router), !isOn), { disabled: !isOn }),
+    ]),
   ]
 }
 
 // Run by the hub's single `session.start` hook (one module per plugin).
 export async function sessionStart($: any, e: any, next: any) {
+    lastSent = 'none'
     const saved = (await $.store.get(STORE_KEY)) as Partial<Targets> | undefined
     if (saved) await update($, targets, () => ({ ...DEFAULTS, ...saved }))
     await $.command.register({ name: 'usage-target', description: 'Show the usage target options' })
@@ -230,15 +225,20 @@ export async function sessionStart($: any, e: any, next: any) {
     return result
 }
 
+let lastSent = 'none' // the statuses Claude was last told, so an unchanged on-pace reading isn't repeated
+
 // Run by the hub's single `prompt.submit` hook (one module per plugin).
 export async function promptSubmit($: any, e: any, next: any) {
     if (!isUserPrompt(e)) return next(e)
-    const text = budgetText(await read($, targets), await read($, windows))
+    const t = await read($, targets)
+    if (t.five == null && t.week == null) return next(e)
+    // Read the limits now, so the advice matches what was used up to this message.
+    try { await refresh($, (await $.session.usage()).rateLimits) } catch { /* keep the last reading */ }
+    const list = await read($, windows)
+    // Tell Claude only when it changes what it should do: any status but on-pace, or a change of status.
+    const sig = readings(t, list).filter(r => r.known).map(r => `${r.which}:${r.target}:${r.status}`).join(',')
+    const needed = sig !== lastSent || /:(ahead|near|over)/.test(sig)
+    lastSent = sig
+    const text = needed ? budgetText(t, list) : null
     return next(text ? { ...e, context: [...(e.context ?? []), text] } : e)
-}
-
-// A few words for the Mods bar above the prompt.
-export async function glance($: any): Promise<string> {
-  const rs = readings(await read($, targets), await read($, windows))
-  return rs.map(r => `${SHORT[r.which]} ${r.used}/${r.target}%`).join(' · ')
 }

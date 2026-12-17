@@ -14,7 +14,7 @@ export const RULES = `Efficient mode is on: get the most correct work done per u
 - Don't re-read files or rerun commands whose results you already have and that haven't changed.
 - Send independent tool calls together in one message; combine shell steps into one command where safe.
 - Make targeted edits rather than rewriting files. Filter large outputs (head, grep, quiet flags) instead of printing them.
-- Use subagents or workflows only when they clearly save more than they cost.
+- Use subagents only when they clearly save more than they cost; give simple search or summary subagents a cheaper model (e.g. Haiku).
 - Keep replies short: results, decisions, risks. Don't restate the request or recap tool output.
 - Never skip investigation, tests or verification the task needs: a wrong answer costs more than any saving.`
 export const REMINDER = 'Efficient mode is still on: same quality and effort, leaner work (search before reading, no repeats, batch calls, short replies).'

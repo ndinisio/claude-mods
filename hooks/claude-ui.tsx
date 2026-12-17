@@ -2,7 +2,6 @@
 // Drop-in building blocks for Claude Code mods that look first-party in the desktop app.
 // Copy this file into a mod's hooks/ folder and import from './claude-ui.tsx'.
 // Every function takes `els` = $.ui.resolve(e). Pure: no state, no $ calls.
-// Spec and rationale: ../DESIGN.md. Raw values: ../tokens/tokens.json.
 
 // ─── Raw colors, only for Svg markup (an Svg is an image: it cannot read theme tokens) ───
 // [light, dark]. Everywhere else use theme names (TOKEN below), never hex.
@@ -110,7 +109,7 @@ export const iconSvg = (name: IconName, size = 16, tone: Raw = 'icon') => svgDoc
   `<g class="i" transform="scale(${size / 16})" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${P[name]}</g>`,
   { i: { stroke: tone } })
 
-// ─── Components (Box/Text trees). See DESIGN.md §5 for each recipe. ───
+// ─── Components (Box/Text trees). ───
 const svg = (els: any, source: string, alt: string, wd: number, ht: number) =>
   els.Svg ? <els.Svg source={source} alt={alt} width={wd} height={ht} /> : null
 
@@ -165,7 +164,7 @@ export function Segmented<T extends string | number>(els: any, key: string, opti
       {options.map(o => {
         const on = o.value === picked
         return (
-          <Box key={`${key}-${o.value}`} flexGrow={1} width={`${Math.floor(100 / options.length)}%`} alignItems="center" paddingX="sm"
+          <Box key={`${key}-${o.value}`} flexGrow={1} flexShrink={1} minWidth={0} width={`${Math.floor(100 / options.length)}%`} alignItems="center" paddingX="sm"
             backgroundColor={on ? 'surface-3' : 'transparent'}>
             <Button plain key={`${key}-${o.value}-b`} label={o.label} onPress={() => (disabled ? undefined : onPick(o.value))}>
               <Text size="footnote" wrap="truncate" weight={on ? 'medium' : 'regular'}
@@ -364,7 +363,7 @@ export function EmptyState(els: any, key: string, title: string, body: string, i
   )
 }
 
-// ─── Settings Window (DESIGN.md §6) ───
+// ─── Settings Window ───
 // Open it with: $.ui.open({ id, title, placement: 'full', focus: true, closeOnEscape: true })
 // and draw it from the ui.render hook on { component: 'Pane', requestId: id }:
 //   return SettingsWindow(els, { title, subtitle, nav, current, onNav, onClose, width: e.props.bodyColumns, body })

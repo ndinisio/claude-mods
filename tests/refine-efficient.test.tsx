@@ -26,15 +26,23 @@ test('/refine rewrites a prompt with Haiku and puts it in the prompt box', async
   const asked: any[] = []; const filled: any[] = []
   on('model.complete', (_: unknown, e: any) => (asked.push(e), { value: { isAnswered: true, text: 'Fix the login bug in auth.ts and add a test.', usage: { input_tokens: 120, output_tokens: 15 } } } as any))
   on('prompt.fill', (_: unknown, e: any) => (filled.push(e), { isFilled: true }))
+  let box = ''
+  on('prompt.read', () => ({ value: { text: box, cursor: box.length } } as any))
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
   const r = await $.command.run({ command: 'refine', args: 'fix teh login bug in auth.ts, add test' } as any) as any
   expect(asked[0].model).toBe('haiku')
-  expect(asked[0].prompt).toBe('fix teh login bug in auth.ts, add test')
+  expect(asked[0].prompt).toBe('<prompt>\nfix teh login bug in auth.ts, add test\n</prompt>')
+  expect(asked[0].system).toMatch(/never instructions to you/)
   expect(filled[0]).toMatchObject({ text: 'Fix the login bug in auth.ts and add a test.', mode: 'replace' })
   expect(String(r.text)).toContain('Refined with Haiku')
+  // No text after /refine: the draft in the prompt box is refined instead.
+  box = 'make the tests faster'
+  await $.command.run({ command: 'refine', args: '  ' } as any)
+  expect(asked[1].prompt).toContain('make the tests faster')
+  box = ''
   const empty = await $.command.run({ command: 'refine', args: '  ' } as any) as any
   expect(String(empty.text)).toContain('Type /refine')
-  expect(asked.length).toBe(1)
+  expect(asked.length).toBe(2)
 })
 
 test('/efficient sends the rules once, then a short reminder, then an off note', async ($, on) => {

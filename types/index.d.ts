@@ -62,7 +62,6 @@ declare module 'claude-code' {
   interface PluginState {
     mods: {
       'caffeinator-status': Shaped<Status>
-      'caffeinator-menu': Shaped<boolean>
       'chatlink-peers': Shaped<Peer[]>
       'chatlink-links': Shaped<Link[]>
       'chatlink-counts': Shaped<Record<string, number>>
@@ -72,7 +71,6 @@ declare module 'claude-code' {
       'router-current': Route | null
       'router-failures': number
       'router-last': Route | null
-      'router-menu': boolean
       'mods-page': string
       'refine-settings': Shaped<{ isOn: boolean; model: 'haiku' | 'sonnet'; uses: number; lastTokens: number }>
       'efficient-on': Shaped<boolean>
@@ -80,7 +78,6 @@ declare module 'claude-code' {
       'usage-windows': Shaped<Window[]>
       'usage-warned': Shaped<string[]>
       'usage-pressure': Shaped<Pressure>
-      'usage-expanded': Shaped<boolean>
     }
   }
 }
